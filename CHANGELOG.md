@@ -9,6 +9,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.2.0] - 2026-11-28
+
+### Added
+- `llm_config.max_concurrency_per_key`: cluster-level cap on distinct client sessions per upstream Key, exported as `AIConf.MaxConcurrencyPerKey` (explicit 0 = unlimited), paired with the per-Key concurrent session limit in BFE v1.10.0. Validation `>=0` mirrors the BFE `AIConfCheck` so an accepted config never fails the data-plane load; the OpenAPI `llm_config` normalize path passes the field through explicitly
+- Access-log header whitelist management for the BFE `mod_access_pb.data` config (bfenetworks/bfe#1506): new singleton table `access_log_conf` (single-row overwrite) with OpenAPI `GET/PUT /open-api/v1/access-log/config` (full-replace singleton; header names canonicalized case-insensitively, format validation mirrored from BFE `mod_access_pb_data.go`, sensitive headers `Authorization` / `Proxy-Authorization` rejected control-plane-only, `Cookie` allowed with a warn audit) and InnerAPI `GET /inner-api/v1/configs/mod-access-pb` exporting the `mod_access_pb` topic (empty whitelists are also exported so a published whitelist can be retracted; `null` on unchanged version). Adds the `imods` `AccessLogExporter` (versionControlManager signature mechanism), `iauth` `FeatureAccessLog` gating, `ioperlog` `ResourceTypeAccessLogConf` auditing with storage-snapshot identity (issue #155) and exact `diff_keys` (#201), and the corresponding design docs (DB schema 6.12, export details section 4.12, 12 export topics)
+
+### Changed
+- Upgrade data-plane dependency `github.com/bfenetworks/bfe` to the formal v1.10.0 release; the temporary `replace` to a fork pseudo-version of the v1.10.0-dev branch is removed (the fork commits are contained in the release)
+
 ## [0.1.0] - 2026-11-14
 
 ### Added
