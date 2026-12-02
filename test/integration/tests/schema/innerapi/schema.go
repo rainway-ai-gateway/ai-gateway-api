@@ -184,6 +184,7 @@ var AIRouteSchema = &testutil.ObjectSchema{
 	Required: []string{"Version", "RouteRules", "ApikeyRouteTableBindings"},
 	Fields: map[string]testutil.FieldSpec{
 		"Version":                  {Type: testutil.TypeString},
+		"TargetAffinity":           {Type: testutil.TypeObject}, // 恒导出（默认值对象承载），不进 Required：旧导出数据无此键
 		"RouteRules":               {Type: testutil.TypeObject},
 		"ApikeyRouteTableBindings": {Type: testutil.TypeObject},
 	},

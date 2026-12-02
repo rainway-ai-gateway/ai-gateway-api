@@ -1034,3 +1034,79 @@ func TestTrafficMirrorRules(t *testing.T) {
 // TestLLMConfigEnsureReasoningContent covers the value-domain check for
 // llm_config.ensure_reasoning_content: only protocols with an injection
 // implementation are accepted, and entries must be non-empty and unique.
+
+func TestTargetAffinity(t *testing.T) {
+	t.Run("nil param ok", func(t *testing.T) {
+		assert.NoError(t, TargetAffinity(nil))
+	})
+
+	t.Run("empty param ok", func(t *testing.T) {
+		assert.NoError(t, TargetAffinity(&shared.TargetAffinityParam{}))
+	})
+
+	t.Run("valid full config ok", func(t *testing.T) {
+		param := &shared.TargetAffinityParam{
+			Enabled: lib.PBool(true),
+			SessionKey: &shared.TargetAffinitySessionKeyParam{
+				Type:       lib.PString(TargetAffinitySessionKeyHeader),
+				HeaderName: lib.PString("X-Session-Id"),
+				Fallback:   lib.PString(TargetAffinityFallbackAPIKey),
+			},
+			BindingTTLSeconds: lib.PInt(600),
+			FailoverReselect:  lib.PBool(true),
+		}
+		assert.NoError(t, TargetAffinity(param))
+	})
+
+	t.Run("ttl out of range rejected", func(t *testing.T) {
+		for _, ttl := range []int{-1, 0, 86401} {
+			param := &shared.TargetAffinityParam{BindingTTLSeconds: lib.PInt(ttl)}
+			assert.Error(t, TargetAffinity(param), "ttl %d", ttl)
+		}
+		// omitted ttl passes (default filled by the model layer)
+		assert.NoError(t, TargetAffinity(&shared.TargetAffinityParam{}))
+	})
+
+	t.Run("illegal session key type rejected", func(t *testing.T) {
+		param := &shared.TargetAffinityParam{
+			SessionKey: &shared.TargetAffinitySessionKeyParam{Type: lib.PString("foo")},
+		}
+		assert.Error(t, TargetAffinity(param))
+	})
+
+	t.Run("header type requires header name", func(t *testing.T) {
+		param := &shared.TargetAffinityParam{
+			SessionKey: &shared.TargetAffinitySessionKeyParam{Type: lib.PString(TargetAffinitySessionKeyHeader)},
+		}
+		assert.Error(t, TargetAffinity(param))
+	})
+
+	t.Run("header name format validated for any type", func(t *testing.T) {
+		for _, name := range []string{"X Session", "-foo-", strings.Repeat("a", 65)} {
+			param := &shared.TargetAffinityParam{
+				SessionKey: &shared.TargetAffinitySessionKeyParam{
+					Type:       lib.PString(TargetAffinitySessionKeyAPIKey),
+					HeaderName: lib.PString(name),
+				},
+			}
+			assert.Error(t, TargetAffinity(param), "header name %q", name)
+		}
+	})
+
+	t.Run("empty header name allowed for non-header type", func(t *testing.T) {
+		param := &shared.TargetAffinityParam{
+			SessionKey: &shared.TargetAffinitySessionKeyParam{
+				Type:       lib.PString(TargetAffinitySessionKeyAPIKey),
+				HeaderName: lib.PString(""),
+			},
+		}
+		assert.NoError(t, TargetAffinity(param))
+	})
+
+	t.Run("illegal fallback rejected", func(t *testing.T) {
+		param := &shared.TargetAffinityParam{
+			SessionKey: &shared.TargetAffinitySessionKeyParam{Fallback: lib.PString("foo")},
+		}
+		assert.Error(t, TargetAffinity(param))
+	})
+}

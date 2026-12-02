@@ -653,6 +653,17 @@ CREATE INDEX route_rules_enabled ON route_rules (enabled);
 CREATE TRIGGER route_rules_updated_at AFTER UPDATE ON route_rules
   FOR EACH ROW BEGIN UPDATE route_rules SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id; END;
 
+-- create target_affinity_config (路由target亲和全局配置表，单行)
+DROP TABLE IF EXISTS target_affinity_config;
+CREATE TABLE target_affinity_config (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  config TEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TRIGGER target_affinity_config_updated_at AFTER UPDATE ON target_affinity_config
+  FOR EACH ROW BEGIN UPDATE target_affinity_config SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id; END;
+
 -- create operation_logs (操作日志表)
 DROP TABLE IF EXISTS operation_logs;
 CREATE TABLE operation_logs (

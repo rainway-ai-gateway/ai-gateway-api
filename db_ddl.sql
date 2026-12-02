@@ -611,6 +611,15 @@ CREATE TABLE `route_rules` (
   INDEX `idx_enabled` (`enabled`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='路由规则表';
 
+-- create target_affinity_config (路由target亲和全局配置表，单行)
+DROP TABLE IF EXISTS `target_affinity_config`;
+CREATE TABLE `target_affinity_config` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键ID（单例语义，物理单行）',
+  `config` TEXT NOT NULL COMMENT '亲和配置JSON全量（enabled/session_key/binding_ttl_seconds/failover_reselect）',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='路由target亲和全局配置表（单行）';
+
 -- create operation_logs
 DROP TABLE IF EXISTS `operation_logs`;
 CREATE TABLE `operation_logs` (

@@ -54,6 +54,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/quotacache"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/rate_limit_policy"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/route_rules"
+	"github.com/rainway-ai-gateway/ai-gateway-api/model/target_affinity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/shared"
 
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/entity"
@@ -138,6 +139,8 @@ var (
 	AccessLogManager       *access_log.AccessLogManager
 	AccessLogExporter      *imods.AccessLogExporter
 	RouteRulesManager      *route_rules.RouteRulesManager
+	TargetAffinityManager  *target_affinity.TargetAffinityManager
+	TargetAffinityStorager target_affinity.TargetAffinityStorager
 	AIRouteExporter        *imods.AIRouteExporter
 	BalanceSyncManager     *quota.BalanceSyncManager
 	QuotaResetScheduler    *quota.QuotaResetScheduler

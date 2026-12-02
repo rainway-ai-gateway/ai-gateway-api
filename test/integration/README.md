@@ -52,6 +52,11 @@ integration/
     ├── model_provider/
     ├── model_price/
     ├── operation_log/
+    ├── route_target_affinity/       # 路由多 target 亲和全局配置（单例 upsert，空表=默认值）
+    │   ├── design.md
+    │   ├── update/update_test.go
+    │   ├── get/get_test.go
+    │   └── audit/audit_test.go
     ├── report/                    # 报表查询（组 A 离线必跑；组 B/C 需 REPORT_MYSQL_DSN）
     │   ├── design.md
     │   ├── not_assembled/not_assembled_test.go
