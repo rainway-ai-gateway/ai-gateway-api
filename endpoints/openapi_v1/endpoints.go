@@ -31,6 +31,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/epp_assignments"
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/epp_pool"
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/global_route_rules"
+	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/target_affinity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/access_log"
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/intent_config"
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints/openapi_v1/k8s_pools"
@@ -78,6 +79,7 @@ func endpoints() []*xreq.Endpoint {
 		entity_type.Endpoints,
 		entity.Endpoints,
 		global_route_rules.Endpoints,
+		target_affinity.Endpoints,
 		ai_cache.Endpoints,
 		ai_context.Endpoints,
 		traffic_mirror.Endpoints,

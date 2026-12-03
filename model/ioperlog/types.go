@@ -80,6 +80,7 @@ const (
 	ResourceTypeAccessLogConf           ResourceType = "access_log_conf"
 	ResourceTypeModelPrice              ResourceType = "model_price"
 	ResourceTypeBatchTask               ResourceType = "batch_task"
+	ResourceTypeTargetAffinity          ResourceType = "target_affinity"
 	ResourceTypeUser                    ResourceType = "user"
 	ResourceTypeToken                   ResourceType = "token"
 )

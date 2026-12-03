@@ -60,6 +60,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/quotacache"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/rate_limit_policy"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/route_rules"
+	"github.com/rainway-ai-gateway/ai-gateway-api/model/target_affinity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/stateful"
 	"github.com/rainway-ai-gateway/ai-gateway-api/stateful/container"
 	"github.com/rainway-ai-gateway/ai-gateway-api/storage/clickhousereport"
@@ -87,6 +88,7 @@ import (
 	rateLimitPolicyStorage "github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/rate_limit_policy"
 	"github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/route_conf"
 	routeRulesStorage "github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/route_rules"
+	targetAffinityStorage "github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/target_affinity"
 	trafficMirrorStorage "github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/traffic_mirror"
 	"github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/txn"
 	"github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/version_control"
@@ -211,6 +213,14 @@ func Init() error {
 		container.TxnStoragerSingleton,
 		container.RouteRulesStorager)
 	container.RouteRulesManager.SetOperationLogManager(container.OperationLogManager)
+
+	// Route target affinity singleton config (ai_route.data TargetAffinity
+	// top-level block, always exported with route rules).
+	container.TargetAffinityStorager = targetAffinityStorage.NewTargetAffinityStorager(stateful.NewBFEDBContext)
+	container.TargetAffinityManager = target_affinity.NewTargetAffinityManager(
+		container.TxnStoragerSingleton,
+		container.TargetAffinityStorager)
+	container.TargetAffinityManager.SetOperationLogManager(container.OperationLogManager)
 
 	container.ClusterManager = icluster_conf.NewClusterManager(
 		container.TxnStoragerSingleton,
@@ -404,6 +414,7 @@ func Init() error {
 		container.APIKeyStorager,
 		container.EntityStorager,
 		container.RouteRulesStorager,
+		container.TargetAffinityManager,
 		container.VersionControlManager)
 
 	container.APIKeyManager = api_key.NewAPIKeyManager(

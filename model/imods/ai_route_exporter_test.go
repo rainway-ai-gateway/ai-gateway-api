@@ -24,6 +24,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/entity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/iversion_control"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/shared"
+	"github.com/rainway-ai-gateway/ai-gateway-api/model/target_affinity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,8 +34,31 @@ func newTestAIRouteExporter() *AIRouteExporter {
 		&fakeAPIKeyStorager{},
 		&fakeEntityStorager{},
 		&fakeRouteRulesStorager{},
+		newTestTargetAffinityManager(),
 		iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
 	)
+}
+
+// fakeTargetAffinityStorager stubs the singleton affinity settings storage.
+type fakeTargetAffinityStorager struct {
+	row *target_affinity.Row
+	err error
+}
+
+func (f *fakeTargetAffinityStorager) Get(ctx context.Context) (*target_affinity.Row, error) {
+	return f.row, f.err
+}
+
+func (f *fakeTargetAffinityStorager) Upsert(ctx context.Context, row *target_affinity.Row) error {
+	f.row = row
+	return f.err
+}
+
+// newTestTargetAffinityManager builds a real manager over the stub storage so
+// the exporter's generator reads the same defaults/conversion path as
+// production.
+func newTestTargetAffinityManager() *target_affinity.TargetAffinityManager {
+	return target_affinity.NewTargetAffinityManager(&fakeTxn{}, &fakeTargetAffinityStorager{})
 }
 
 func TestNewAIRouteExporter(t *testing.T) {
@@ -86,6 +110,7 @@ func TestAIRouteExporter_ConfigExport(t *testing.T) {
 		apiKeyStore,
 		entityStore,
 		routeRulesStore,
+		newTestTargetAffinityManager(),
 		iversion_control.NewVersionControllerManager(&fakeTxn{}, versionStore),
 	)
 
@@ -191,6 +216,7 @@ func TestAIRouteExporter_AIRouteGenerator(t *testing.T) {
 		apiKeyStore,
 		entityStore,
 		routeRulesStore,
+		newTestTargetAffinityManager(),
 		iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
 	)
 
@@ -239,6 +265,7 @@ func TestAIRouteExporter_AIRouteGenerator_NoGlobal(t *testing.T) {
 		apiKeyStore,
 		entityStore,
 		routeRulesStore,
+		newTestTargetAffinityManager(),
 		iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
 	)
 
@@ -327,4 +354,62 @@ func TestConvertToRouteTableExport_NilPointers(t *testing.T) {
 	assert.Empty(t, export.Rules[0].Cond)
 	assert.Empty(t, export.Rules[0].Targets)
 	assert.Empty(t, export.Rules[0].Fallbacks)
+}
+
+func TestAIRouteExporter_AIRouteGenerator_TargetAffinity(t *testing.T) {
+	setupState()
+	ctx := context.Background()
+
+	apiKey := "ak-key-1"
+	apiKeyStore := &fakeAPIKeyStorager{
+		fetchListFn: func(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
+			return []*api_key.APIKeyParam{{ID: lib.PString("key-1"), Key: &apiKey}}, nil
+		},
+	}
+	entityStore := &fakeEntityStorager{
+		listFn: func(ctx context.Context, filter *entity.EntityFilter) ([]*entity.EntityParam, error) {
+			return nil, nil
+		},
+	}
+	routeRulesStore := &fakeRouteRulesStorager{
+		fetchFn: func(ctx context.Context, ruleType string, owner *string) (*shared.RouteRulesParam, error) {
+			return nil, nil
+		},
+	}
+
+	build := func(affStore target_affinity.TargetAffinityStorager) *AiRouteDataExport {
+		e := NewAIRouteExporter(
+			apiKeyStore,
+			entityStore,
+			routeRulesStore,
+			target_affinity.NewTargetAffinityManager(&fakeTxn{}, affStore),
+			iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
+		)
+		data, err := e.AIRouteGenerator(ctx)
+		require.NoError(t, err)
+		return data.DataWithoutVersion.(*AiRouteDataExport)
+	}
+
+	t.Run("empty settings table exports documented defaults", func(t *testing.T) {
+		conf := build(&fakeTargetAffinityStorager{})
+		require.NotNil(t, conf.TargetAffinity)
+		assert.False(t, conf.TargetAffinity.Enabled)
+		assert.Equal(t, target_affinity.DefaultSessionKeyType, conf.TargetAffinity.SessionKeyType)
+		assert.Equal(t, target_affinity.DefaultSessionKeyFallback, conf.TargetAffinity.SessionKeyFallback)
+		assert.Equal(t, target_affinity.DefaultBindingTTLSeconds, conf.TargetAffinity.BindingTTLSeconds)
+		assert.True(t, conf.TargetAffinity.FailoverReselect)
+	})
+
+	t.Run("saved config exported verbatim", func(t *testing.T) {
+		cfg := `{"enabled":true,"session_key":{"type":"header","header_name":"X-Session-Id","fallback":"api_key"},"binding_ttl_seconds":300,"failover_reselect":false}`
+		store := &fakeTargetAffinityStorager{row: &target_affinity.Row{Config: &cfg}}
+		conf := build(store)
+		require.NotNil(t, conf.TargetAffinity)
+		assert.True(t, conf.TargetAffinity.Enabled)
+		assert.Equal(t, "header", conf.TargetAffinity.SessionKeyType)
+		assert.Equal(t, "X-Session-Id", conf.TargetAffinity.SessionKeyHeader)
+		assert.Equal(t, "api_key", conf.TargetAffinity.SessionKeyFallback)
+		assert.Equal(t, 300, conf.TargetAffinity.BindingTTLSeconds)
+		assert.False(t, conf.TargetAffinity.FailoverReselect)
+	})
 }

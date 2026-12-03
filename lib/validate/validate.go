@@ -1099,3 +1099,91 @@ func TrafficMirrorRules(param *shared.TrafficMirrorRulesParam) error {
 	return nil
 }
 
+// Target affinity session key sources (shared with the BFE data plane
+// contract; keep in sync with bfe AiTargetAffinityKey* constants).
+const (
+	TargetAffinitySessionKeyHeader = "header"
+	TargetAffinitySessionKeyAPIKey = "api_key"
+	TargetAffinitySessionKeyIP     = "ip"
+
+	TargetAffinityFallbackAPIKey = "api_key"
+	TargetAffinityFallbackIP     = "ip"
+	TargetAffinityFallbackNone   = "none"
+)
+
+const (
+	MinTargetAffinityBindingTTL = 1
+	MaxTargetAffinityBindingTTL = 86400
+)
+
+// validTargetAffinityHeaderName reports whether s is a valid HTTP header
+// name: non-empty, at most 64 chars, letters/digits/hyphen only, no leading
+// or trailing hyphen.
+func validTargetAffinityHeaderName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit && c != '-' {
+			return false
+		}
+	}
+	return s[0] != '-' && s[len(s)-1] != '-'
+}
+
+// TargetAffinity validates the singleton route target affinity configuration
+// (the full-replace PUT body). Omitted fields fall back to the documented
+// defaults (filled by the model layer); any illegal enum, missing conditional
+// header name or out-of-range TTL rejects the whole write with a param error
+// (HTTP 422).
+func TargetAffinity(param *shared.TargetAffinityParam) error {
+	if param == nil {
+		return nil
+	}
+
+	if param.BindingTTLSeconds != nil &&
+		(*param.BindingTTLSeconds < MinTargetAffinityBindingTTL || *param.BindingTTLSeconds > MaxTargetAffinityBindingTTL) {
+		return xerror.WrapParamErrorWithMsg("target affinity binding_ttl_seconds must be in [%d, %d]",
+			MinTargetAffinityBindingTTL, MaxTargetAffinityBindingTTL)
+	}
+
+	if param.SessionKey == nil {
+		return nil
+	}
+
+	if param.SessionKey.Type != nil {
+		switch *param.SessionKey.Type {
+		case TargetAffinitySessionKeyHeader, TargetAffinitySessionKeyAPIKey, TargetAffinitySessionKeyIP:
+		default:
+			return xerror.WrapParamErrorWithMsg("target affinity session_key.type must be one of %s/%s/%s",
+				TargetAffinitySessionKeyHeader, TargetAffinitySessionKeyAPIKey, TargetAffinitySessionKeyIP)
+		}
+	}
+
+	// header_name: required (and must be valid) when the session key comes
+	// from a header. For other sources it may stay empty, but a non-empty
+	// value must still be a valid header name.
+	headerName := ""
+	if param.SessionKey.HeaderName != nil {
+		headerName = *param.SessionKey.HeaderName
+	}
+	if headerName != "" || (param.SessionKey.Type != nil && *param.SessionKey.Type == TargetAffinitySessionKeyHeader) {
+		if !validTargetAffinityHeaderName(headerName) {
+			return xerror.WrapParamErrorWithMsg("target affinity session_key.header_name %q is not a valid header name", headerName)
+		}
+	}
+
+	if param.SessionKey.Fallback != nil {
+		switch *param.SessionKey.Fallback {
+		case TargetAffinityFallbackAPIKey, TargetAffinityFallbackIP, TargetAffinityFallbackNone:
+		default:
+			return xerror.WrapParamErrorWithMsg("target affinity session_key.fallback must be one of %s/%s/%s",
+				TargetAffinityFallbackAPIKey, TargetAffinityFallbackIP, TargetAffinityFallbackNone)
+		}
+	}
+
+	return nil
+}

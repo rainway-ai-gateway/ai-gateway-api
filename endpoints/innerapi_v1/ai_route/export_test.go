@@ -25,6 +25,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/entity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/imods"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/shared"
+	"github.com/rainway-ai-gateway/ai-gateway-api/model/target_affinity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/stateful/container"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -118,11 +119,28 @@ func setupAIRouteExporter(version string) func() {
 		&fakeAPIKeyStoragerForAIRoute{},
 		&fakeEntityStoragerForAIRoute{},
 		&fakeRouteRulesStorager{},
+		target_affinity.NewTargetAffinityManager(&fakeTxnForAIRoute{}, &fakeTargetAffinityStoragerForAIRoute{}),
 		testutil.NewVersionControlManager(version),
 	)
 	return func() {
 		container.AIRouteExporter = old
 	}
+}
+
+type fakeTxnForAIRoute struct{}
+
+func (f *fakeTxnForAIRoute) AtomExecute(ctx context.Context, do func(context.Context) error) error {
+	return do(ctx)
+}
+
+type fakeTargetAffinityStoragerForAIRoute struct{}
+
+func (f *fakeTargetAffinityStoragerForAIRoute) Get(ctx context.Context) (*target_affinity.Row, error) {
+	return nil, nil
+}
+
+func (f *fakeTargetAffinityStoragerForAIRoute) Upsert(ctx context.Context, row *target_affinity.Row) error {
+	return nil
 }
 
 func TestExportAction(t *testing.T) {

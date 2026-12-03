@@ -36,6 +36,7 @@ curl -X GET "http://api-server:port/inner-api/v1/configs/ai-route?version=000101
     "ErrMsg": "success",
     "Data": {
         "Version": "00010101000000",
+        "TargetAffinity": {/* 路由多 target 会话亲和配置，见 3.2 */},
         "RouteRules": {
             "apikey_ak_user_a": {/* API-Key 路由表 */},
             "entity_dept_ai": {/* Entity 路由表 */},
@@ -52,10 +53,44 @@ curl -X GET "http://api-server:port/inner-api/v1/configs/ai-route?version=000101
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | Version | string | 配置版本号，由版本控制机制生成 |
+| TargetAffinity | object | 路由多 target 会话亲和的全局配置（单例），见 3.2 |
 | RouteRules | object | 所有路由表的集合，key 为 `<type>_<owner>`，保证全局唯一 |
 | ApikeyRouteTableBindings | object | API-Key 到路由表查找顺序的映射 |
 
-**说明**：仅导出 `route_rules.enabled = true` 的路由表。若 Global、API-Key 或 Entity 路由表的 `enabled = false`，则不生成该路由表，也不会加入 `ApikeyRouteTableBindings`。
+**说明**：
+- 仅导出 `route_rules.enabled = true` 的路由表。若 Global、API-Key 或 Entity 路由表的 `enabled = false`，则不生成该路由表，也不会加入 `ApikeyRouteTableBindings`。
+- `TargetAffinity` 为**恒导出**：即使配置表为空，也始终导出默认值对象（见 3.2 默认值列）。
+
+### 3.2 TargetAffinity 结构（会话亲和配置）
+
+`ai_route.data` 的顶层全局块，控制 BFE `mod_ai_route` 的路由多 target 会话亲和行为：
+
+```json
+{
+    "TargetAffinity": {
+        "Enabled": false,
+        "SessionKeyType": "api_key",
+        "SessionKeyHeader": "",
+        "SessionKeyFallback": "none",
+        "BindingTTLSeconds": 600,
+        "FailoverReselect": true
+    }
+}
+```
+
+| 字段 | 类型 | 说明 | 默认值（配置表为空时导出） |
+|------|------|------|------------|
+| Enabled | bool | 是否启用会话亲和。`false` 时 BFE 仅按权重调度 | `false` |
+| SessionKeyType | string | 会话标识来源，枚举：`api_key`（API-Key）、`header`（HTTP 请求头）、`ip`（客户端 IP） | `api_key` |
+| SessionKeyHeader | string | `SessionKeyType=header` 时使用的 HTTP 头名；其他类型时为空串（非空时也必须为合法 HTTP 头名） | `""` |
+| SessionKeyFallback | string | 主会话标识缺失时的回退策略，枚举：`none`（不亲和）、`api_key`（回退到 API-Key）、`ip`（回退到客户端 IP） | `none` |
+| BindingTTLSeconds | int | 会话绑定在 Redis 中的 TTL（秒） | `600` |
+| FailoverReselect | bool | 绑定目标失效（不可用/超时）时，是否按权重重新选择并续写绑定 | `true` |
+
+**说明**：
+- 字段命名遵循 InnerAPI→BFE 导出的大写例外（同 `Version`/`RouteRules`/`ClusterName`，见 00-common.md 命名规范 §3）。
+- 该配置由 OpenAPI `/route-target-affinity`（PUT/GET）维护，存储于单例表 `target_affinity_config`；随 `ai_route.data` 同一版本流导出，不单独成版本。
+- **版本行为**：`TargetAffinity` 并入导出结构后，其任何变更在下一次导出时经内容 md5 自然产生新版本；重复保存相同内容则版本不变（幂等）。旧版本 BFE 忽略未知顶层字段，但首次出现该字段会导致一次性的版本跳变（一次性全量下发）。
 
 ### 3.2 RouteRules 结构（路由表集合）
 
@@ -186,6 +221,14 @@ curl -X GET "http://api-server:port/inner-api/v1/configs/ai-route?version=000101
     "ErrMsg": "success",
     "Data": {
         "Version": "00010101000000",
+        "TargetAffinity": {
+            "Enabled": true,
+            "SessionKeyType": "header",
+            "SessionKeyHeader": "X-Session-Id",
+            "SessionKeyFallback": "api_key",
+            "BindingTTLSeconds": 600,
+            "FailoverReselect": true
+        },
         "RouteRules": {
             "apikey_ak_user_a": {
                 "type": "apikey",

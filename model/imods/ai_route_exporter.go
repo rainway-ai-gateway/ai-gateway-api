@@ -22,6 +22,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/entity"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/iversion_control"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/shared"
+	"github.com/rainway-ai-gateway/ai-gateway-api/model/target_affinity"
 )
 
 const ConfigTopicProductAIRoute = "ai_route"
@@ -29,8 +30,23 @@ const ConfigTopicProductAIRoute = "ai_route"
 // AiRouteDataExport defines the AI route configuration export structure
 type AiRouteDataExport struct {
 	Version                  string                       `json:"Version"`
+	TargetAffinity           *TargetAffinityExport        `json:"TargetAffinity"`
 	RouteRules               map[string]*RouteTableExport `json:"RouteRules"`
 	ApikeyRouteTableBindings map[string][]string          `json:"ApikeyRouteTableBindings"`
+}
+
+// TargetAffinityExport is the top-level TargetAffinity block of the exported
+// ai_route.data, consumed by the BFE mod_ai_route rule loader (v1.11.0-dev).
+// Always exported (defaults when the settings table is empty). The field
+// naming follows the InnerAPI-to-BFE uppercase exception (see 00-common.md
+// naming rules §3, same as Version/RouteRules/ClusterName).
+type TargetAffinityExport struct {
+	Enabled            bool   `json:"Enabled"`
+	SessionKeyType     string `json:"SessionKeyType"`
+	SessionKeyHeader   string `json:"SessionKeyHeader"`
+	SessionKeyFallback string `json:"SessionKeyFallback"`
+	BindingTTLSeconds  int    `json:"BindingTTLSeconds"`
+	FailoverReselect   bool   `json:"FailoverReselect"`
 }
 
 // RouteTableExport defines a single route table
@@ -72,17 +88,20 @@ type AIRouteExporter struct {
 	apiKeyStorager        api_key.APIKeyStorager
 	entityStorager        entity.EntityStorager
 	routeRulesStorager    shared.RouteRulesStorager
+	targetAffinityManager *target_affinity.TargetAffinityManager
 	versionControlManager *iversion_control.VersionControlManager
 }
 
 // NewAIRouteExporter creates a new AIRouteExporter instance
 func NewAIRouteExporter(apiKeyStorager api_key.APIKeyStorager,
 	entityStorager entity.EntityStorager, routeRulesStorager shared.RouteRulesStorager,
+	targetAffinityManager *target_affinity.TargetAffinityManager,
 	versionControlManager *iversion_control.VersionControlManager) *AIRouteExporter {
 	return &AIRouteExporter{
 		apiKeyStorager:        apiKeyStorager,
 		entityStorager:        entityStorager,
 		routeRulesStorager:    routeRulesStorager,
+		targetAffinityManager: targetAffinityManager,
 		versionControlManager: versionControlManager,
 	}
 }
@@ -190,7 +209,16 @@ func (e *AIRouteExporter) AIRouteGenerator(ctx context.Context) (*iversion_contr
 		}
 	}
 
+	// The TargetAffinity top-level block is always exported (defaults when the
+	// settings table is empty), sharing the ai_route.data version stream with
+	// the route rules (single file, single version).
+	affinity, err := e.targetAffinityManager.Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetch route target affinity config error: %s", err.Error())
+	}
+
 	conf := &AiRouteDataExport{
+		TargetAffinity:           convertToTargetAffinityExport(affinity),
 		RouteRules:               routeRules,
 		ApikeyRouteTableBindings: bindings,
 	}
@@ -200,6 +228,36 @@ func (e *AIRouteExporter) AIRouteGenerator(ctx context.Context) (*iversion_contr
 		Topic:              ConfigTopicProductAIRoute,
 		DataWithoutVersion: conf,
 	}, nil
+}
+
+// convertToTargetAffinityExport maps the API-level singleton config (defaults
+// already filled by the manager) onto the export DTO.
+func convertToTargetAffinityExport(param *shared.TargetAffinityParam) *TargetAffinityExport {
+	if param == nil {
+		return &TargetAffinityExport{}
+	}
+	export := &TargetAffinityExport{}
+	if param.Enabled != nil {
+		export.Enabled = *param.Enabled
+	}
+	if param.BindingTTLSeconds != nil {
+		export.BindingTTLSeconds = *param.BindingTTLSeconds
+	}
+	if param.FailoverReselect != nil {
+		export.FailoverReselect = *param.FailoverReselect
+	}
+	if param.SessionKey != nil {
+		if param.SessionKey.Type != nil {
+			export.SessionKeyType = *param.SessionKey.Type
+		}
+		if param.SessionKey.HeaderName != nil {
+			export.SessionKeyHeader = *param.SessionKey.HeaderName
+		}
+		if param.SessionKey.Fallback != nil {
+			export.SessionKeyFallback = *param.SessionKey.Fallback
+		}
+	}
+	return export
 }
 
 func convertToRouteTableExport(ruleType string, owner string, rules []*shared.AiRouteRuleParam) *RouteTableExport {

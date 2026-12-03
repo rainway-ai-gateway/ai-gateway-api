@@ -175,6 +175,26 @@ type RouteRulesParam struct {
 	Rules   []*AiRouteRuleParam `json:"rules"`
 }
 
+// TargetAffinitySessionKeyParam defines how the session identifier is
+// extracted for route target affinity.
+type TargetAffinitySessionKeyParam struct {
+	Type       *string `json:"type"`
+	HeaderName *string `json:"header_name"`
+	Fallback   *string `json:"fallback"`
+}
+
+// TargetAffinityParam is the singleton global configuration for multi-target
+// session affinity. Optional fields left nil are filled with the documented
+// defaults (type=api_key, header_name="", fallback=none, binding_ttl_seconds=600,
+// failover_reselect=true). Timestamps are not part of the vocabulary (singleton
+// full-replace resource), consistent with the semantic settings pattern.
+type TargetAffinityParam struct {
+	Enabled           *bool                            `json:"enabled"`
+	SessionKey        *TargetAffinitySessionKeyParam   `json:"session_key"`
+	BindingTTLSeconds *int                             `json:"binding_ttl_seconds"`
+	FailoverReselect  *bool                            `json:"failover_reselect"`
+}
+
 type RouteTableParam struct {
 	ID      *int64 `json:"id,omitempty"`
 	Type    string `json:"type"`
