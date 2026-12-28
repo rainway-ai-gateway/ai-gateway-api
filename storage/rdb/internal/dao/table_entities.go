@@ -116,3 +116,22 @@ func TEntityUpdate(dbCtx lib.DBContexter, val, where *TEntityParam) (int64, erro
 func TEntityDelete(dbCtx lib.DBContexter, where *TEntityParam) (int64, error) {
 	return internal.Delete(dbCtx, tEntityTableName, where)
 }
+
+// TEntityIDsByNameLike returns only entity_id values of entities whose name matches pattern (LIKE).
+func TEntityIDsByNameLike(dbCtx lib.DBContexter, namePattern string) ([]string, error) {
+	var rows []*TEntity
+	if err := internal.QueryListMap(dbCtx, tEntityTableName,
+		map[string]interface{}{"name like": namePattern}, []string{"entity_id"}, &rows); err != nil {
+		if xerror.Cause(err) == internal.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entityIDs := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r != nil {
+			entityIDs = append(entityIDs, r.EntityID)
+		}
+	}
+	return entityIDs, nil
+}

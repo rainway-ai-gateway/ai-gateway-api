@@ -46,6 +46,7 @@ CREATE TABLE api_keys (
   id TEXT NOT NULL DEFAULT '',
   enable INTEGER NOT NULL DEFAULT 0,
   api_key TEXT NOT NULL DEFAULT '',
+  key_suffix TEXT NOT NULL DEFAULT '',
   description TEXT DEFAULT '',
   unlimited_quota INTEGER DEFAULT 0,
   product_name TEXT NOT NULL DEFAULT '',

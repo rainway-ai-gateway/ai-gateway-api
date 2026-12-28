@@ -2,6 +2,27 @@
 
 本文档描述如何从一个已经部署的较早版本进行升级。
 
+## API Key 尾号检索列 `key_suffix` 升级说明
+
+本次变更为 `api_keys` 表新增一列 `key_suffix`（明文 Key 末尾 4 个字符，非唯一普通索引）以支持按尾 4 位检索 API Key（含只读角色按页面掩码尾号搜索）。接口响应 JSON 与 InnerAPI 配置导出格式均无变化。
+
+**升级顺序（必须按此顺序执行）**：
+
+1. 备份数据库。
+2. 先执行增量加列加索引脚本（**不要直接用 `UPDATE ... RIGHT(api_key,4)` 回填**，因为 `api_key` 列存的是密文）：
+   - MySQL：直接执行 `database/db_ddl_upgrade_key_suffix.sql` 中的 `ALTER TABLE` 语句（加列 + `idx_product_name_key_suffix` 联合索引）。
+   - SQLite：用 `sqlite3` 打开数据库文件执行 `database/db_ddl_upgrade_key_suffix.sql` 末尾注释中的两条语句：
+     ```sql
+     ALTER TABLE api_keys ADD COLUMN key_suffix TEXT NOT NULL DEFAULT '';
+     CREATE INDEX api_keys_product_name_key_suffix ON api_keys (product_name, key_suffix);
+     ```
+   - 全新安装的数据库直接执行新版 `db_ddl.sql` / `db_ddl_sqlite.sql` 即可，无需执行本脚本。
+3. 部署并启动新版 `ai-gateway-api` 二进制，最后再升级 Dashboard（`ai-gateway-web`）。**顺序不可颠倒为「先启新二进制后加列」**：若未加列就启动新版进程，启动时的 `key_suffix` 回填预检会报错并拒绝启动（fail-fast），错误信息中会给出升级脚本路径提示。
+4. 新版服务在对外监听端口前会自动完成存量 `key_suffix` 的同步、分批、幂等回填（解密 `api_key` 取明文尾 4 写回），无需手工回填脚本。因此新版本开始接客时，存量 Key 即可按尾号检索。
+   - 回填可重复执行/崩溃后重启续跑；首次回填 UPDATE 会把被回填老行的 `update_time` 刷新一次（数据库自动时间戳/触发器机制），`create_time`、Key 值、配额与限流等业务配置不变。
+   - 若采用滚动发布且灰度期间仍有旧版本实例新建了 API Key，这部分 Key 的 `key_suffix` 会在下次新实例启动时自动补齐（也可在全部实例切换完成后滚动重启一次新实例完成收尾）。
+5. 回滚说明：回滚到旧版二进制时**保留 `key_suffix` 列与索引不删**即可正常兼容运行（旧代码读取会自动忽略多余列、写入走默认值）；旧版代码不支持 `key_suffix` 筛选参数。
+
 ## v0.0.11
 
 ### 升级路径

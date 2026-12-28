@@ -309,6 +309,7 @@ CREATE TABLE api_keys (
   enable INTEGER NOT NULL DEFAULT 0,
   api_key TEXT NOT NULL DEFAULT '',
   api_key_hash TEXT NOT NULL DEFAULT '',
+  key_suffix TEXT NOT NULL DEFAULT '',
   description TEXT DEFAULT '',
   unlimited_quota INTEGER DEFAULT 0,
   product_name TEXT NOT NULL DEFAULT '',
@@ -325,6 +326,7 @@ CREATE TABLE api_keys (
   UNIQUE (api_key_hash)
 );
 CREATE INDEX api_keys_product_name ON api_keys (product_name);
+CREATE INDEX api_keys_product_name_key_suffix ON api_keys (product_name, key_suffix);
 CREATE INDEX api_keys_entity_id ON api_keys (entity_id);
 CREATE INDEX api_keys_quota_plan_id ON api_keys (quota_plan_id);
 CREATE INDEX api_keys_rate_limit_policy_id ON api_keys (rate_limit_policy_id);

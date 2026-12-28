@@ -81,19 +81,27 @@ type APIKeyTokenFilter struct {
 
 // APIKeyFilter defines filters for querying API keys
 type APIKeyFilter struct {
-	ProductName    *string
-	ProductNames   []string
-	ALBGroupName   *string
-	ID             *string
-	Key            *string
-	InnerID        *int64
-	QuotaPlanID    *int64
-	RouteRulesID   *int64
-	Page           *int
-	PageSize       *int
-	Enabled        *bool
-	EntityID       *string
-	UnlimitedQuota *bool
+	ProductName            *string
+	ProductNames           []string
+	ALBGroupName           *string
+	ID                     *string
+	Key                    *string
+	InnerID                *int64
+	QuotaPlanID            *int64
+	RouteRulesID           *int64
+	Page                   *int
+	PageSize               *int
+	Enabled                *bool
+	EntityID               *string
+	UnlimitedQuota         *bool
+	IDLike                 *string
+	DescriptionLike        *string
+	KeySuffix              *string
+	QuotaPlanUnlimited     *bool
+	RateLimitPolicyEnabled *bool
+	EntityNameLike         *string
+	SortBy                 *string
+	SortOrder              *string
 }
 
 // APIKeyStorager interface defines storage operations for API keys
