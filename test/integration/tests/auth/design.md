@@ -2,7 +2,7 @@
 
 ## 1. 模块概述
 
-Auth 模块负责管理用户（User）、Session Key、Token 及系统导航配置。v0.3.0 起用户 `role` 必填，枚举 system_admin / system_admin_readonly，Token `scope` 仅支持 `System`/`Support`，并删除 Product Scope 及产品线的绑定/查询接口。
+Auth 模块负责管理用户（User）、Session Key、Token 及系统导航配置。v0.3.0 起用户 `role` 必填，枚举 system_admin / system_admin_readonly，Token `scope` 支持 `System`/`SystemReadonly`/`Support`（已移除 Product Scope 及产品线的绑定/查询接口）。
 
 ## 2. 接口列表
 
@@ -36,14 +36,14 @@ Auth 模块负责管理用户（User）、Session Key、Token 及系统导航配
 | 查询单个用户 | 2 |
 | 创建 Session Key | 3 |
 | 删除 Session Key | 2 |
-| 创建 Token | 8 |
+| 创建 Token | 10 |
 | 删除 Token | 2 |
 | Token 详情 | 1 |
 | Token 列表 | 1 |
 | 获取系统导航配置 | 1 |
 | 密码哈希化 | 6 |
 | 只读管理员（跨接口场景） | 15 |
-| **合计** | **69** |
+| **合计** | **71** |
 
 ## 4. 认证方式
 
@@ -1258,7 +1258,7 @@ URI：`non_existent_key`
 | 接口名称 | 创建 Token |
 | 方法 | POST |
 | 路径 | `/open-api/v1/auth/tokens` |
-| 说明 | 创建 Token，`scope` 仅支持 System/Support |
+| 说明 | 创建 Token，`scope` 支持 System / SystemReadonly / Support |
 
 ### 14.2 接口参数说明
 
@@ -1269,7 +1269,7 @@ URI：`non_existent_key`
 | 参数名 | 类型 | 必填 | 说明 | 合法性条件 |
 |--------|------|------|------|------------|
 | name | string | Y | Token 名称，全局唯一 | 长度 1-64；仅允许字母、数字、`_`、`-`、`.`；不能以 `.`、`-`、`_` 开头或结尾；全局唯一；不能为 `admin`/`system`/`default` 等保留名称；不能包含空白字符 |
-| scope | string | Y | 权限范围：System / Support | 仅允许 `System`/`Support` |
+| scope | string | Y | 权限范围：System / SystemReadonly / Support | 仅允许 `System`/`SystemReadonly`/`Support`（区分大小写，缺省/`null`/空串均拒绝） |
 
 #### 14.2.2 返回数据字段
 
@@ -1289,6 +1289,8 @@ URI：`non_existent_key`
 | AUTH-9-006 | 非法 token name（以 `.` 开头） | 合法性条件 | 验证 ErrNum=422 |
 | AUTH-9-007 | 保留 token name（`default`） | 合法性条件 | 验证 ErrNum=422 |
 | AUTH-9-008 | token name 包含空白 | 合法性条件 | 验证 ErrNum=422 |
+| AUTH-9-009 | 创建 SystemReadonly Token 及只读权限验证 | 正常参数 + 权限语义 | ErrNum=200，详情回读 scope=SystemReadonly；新 Token 读放行、写拒绝（402）且拒绝后原记录不变（issue #340） |
+| AUTH-9-010 | 非法/边界 scope 矩阵与拒绝后零变更 | 异常参数 | 空串、缺省、null、大小写不符均 422，且详情回读确认未落库（issue #340） |
 
 ### 14.4 测试场景详细设计
 
@@ -1401,7 +1403,7 @@ URI：`non_existent_key`
 
 ##### 设计思路
 
-验证 `scope` 仅支持 `System`/`Support`，`Product` 已移除。
+验证非法 `scope` 会被拒绝：`Product` 已移除（合法枚举为 `System`/`SystemReadonly`/`Support`）。
 
 ##### 前提数据准备
 
@@ -1554,6 +1556,78 @@ URI：`non_existent_key`
 **ErrNum**：422  
 **ErrMsg**：包含 name 不能包含空白的错误信息  
 **Data**：null
+
+---
+
+#### 14.4.9 AUTH-9-009：创建 SystemReadonly Token 及只读权限验证
+
+##### 设计思路
+
+issue #340：struct tag `oneof=System Support` 误拒契约允许的 `SystemReadonly`。本用例以 `auth.md` §2.8 和《认证授权机制.md》为合同依据（不按旧实现写断言），验证：
+1. `SystemReadonly` 可正常创建且落库值精确为 `SystemReadonly`；
+2. 新 Token 的权限语义符合合同：`SystemReadonly` 对 Token 资源读放行（`actionReadonly` 含 `ActionRead` + `ActionReadAll`），写操作拒绝（`ErrNum=402`，与 `readonly_admin` 既有口径一致）；
+3. 写拒绝后原 Token 记录零变更（未被删除/篡改），收尾清理测试数据。
+
+##### 前提数据准备
+
+无（Token `name` 使用 `testutil.UniqueTokenName()` 生成 run-scoped 唯一值）。
+
+##### 执行步骤
+
+1. 以默认管理身份 `POST /open-api/v1/auth/tokens`，body 为 `{"name": <uniqueName>, "scope": "SystemReadonly"}`。
+2. 断言 `ErrNum=200`、`Data.token` 为非空字符串，并 `t.Cleanup` 删除该 Token。
+3. 以默认管理身份 `GET /open-api/v1/auth/tokens/{name}` 回读详情，断言 `name=<uniqueName>`、`scope="SystemReadonly"`。
+4. 复制全局 client（`c := *testutil.GetClient()`），设置 `c.Token = ""`、`c.Headers = {"Authorization": "Token <新Token值>"}`，构造独立只读 Token 客户端（不污染全局客户端；服务端 Token 认证方案前缀为 `Token `，`user_probe.go`）：
+   - 用该客户端 `GET /open-api/v1/auth/tokens/{name}`，断言 `ErrNum=200`（读放行）；
+   - 用该客户端 `DELETE /open-api/v1/auth/tokens/{name}`（写操作尝试删除自身），断言 `ErrNum=402`（只读写拒绝）。
+5. 再以默认管理身份 `GET /open-api/v1/auth/tokens/{name}` 回读，断言 `ErrNum=200` 且 `scope="SystemReadonly"`（验证拒绝后零变更、记录未被删除）。
+
+##### 请求参数
+
+```json
+{
+    "name": "<UniqueTokenName>",
+    "scope": "SystemReadonly"
+}
+```
+
+##### 预期返回结果
+
+- 创建：**ErrNum**=200，**Data.token** 非空字符串；
+- 详情回读：**ErrNum**=200，`name` 等于提交名，`scope` = `"SystemReadonly"`；
+- 新 Token 读详情：**ErrNum**=200；
+- 新 Token 写删除：**ErrNum**=402，且随后管理端回读详情 **ErrNum**=200、`scope` 不变。
+
+---
+
+#### 14.4.10 AUTH-9-010：非法/边界 scope 矩阵与拒绝后零变更
+
+##### 设计思路
+
+针对 `scope` 枚举规则补齐负向边界矩阵（issue #340 修复后枚举统一由 `validate.Scope()` 校验，需锁定其拒绝边界与「先校验后落库」行为）。每个子用例在断言 422 后都回读详情确认记录未落库（集成测试设计清单第 3 项：4xx 拒绝后回读零变更）。
+
+##### 前提数据准备
+
+无（每个子用例独立生成 `testutil.UniqueTokenName()` 作为未占用的 name）。
+
+##### 执行步骤
+
+1. 对每个子用例发送 `POST /open-api/v1/auth/tokens`。
+2. 断言 `ErrNum=422`，且 `ErrMsg` 非空可归因到参数错误。
+3. 用默认管理身份 `GET /open-api/v1/auth/tokens/{name}` 回读，断言 `ErrNum != 200`（未创建成功，无脏数据落库）。
+
+##### 请求参数
+
+| 子场景 | body | 期望 |
+|--------|------|------|
+| scope 为空字符串 | `{"name": "<unique>", "scope": ""}` | ErrNum=422，详情不存在 |
+| scope 字段缺省 | `{"name": "<unique>"}` | ErrNum=422，详情不存在 |
+| scope 为 null | `{"name": "<unique>", "scope": null}` | ErrNum=422，详情不存在 |
+| scope 大小写不符 | `{"name": "<unique>", "scope": "systemreadonly"}` | ErrNum=422，详情不存在 |
+
+##### 预期返回结果
+
+所有子用例 **ErrNum**：422；随后 `GET /open-api/v1/auth/tokens/{name}` 返回 **ErrNum != 200**。
 
 ---
 

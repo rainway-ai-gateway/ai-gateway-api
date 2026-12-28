@@ -99,6 +99,103 @@ func TestAuth_CreateToken(t *testing.T) {
 		})
 	}
 
+	t.Run("AUTH-9-009 创建 SystemReadonly Token 及只读权限验证", func(t *testing.T) {
+		name := testutil.UniqueTokenName()
+		resp, err := testutil.GetClient().Post("/open-api/v1/auth/tokens", map[string]interface{}{
+			"name":  name,
+			"scope": "SystemReadonly",
+		})
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		testutil.AssertSuccess(t, resp)
+		testutil.AssertDataFieldNotEmpty(t, resp, "token")
+		t.Cleanup(func() {
+			_ = testutil.DeleteToken(name)
+		})
+
+		tokenVal, err := testutil.GetDataField(resp, "token")
+		if err != nil {
+			t.Fatalf("get token field failed: %v", err)
+		}
+		rawToken, ok := tokenVal.(string)
+		if !ok || rawToken == "" {
+			t.Fatalf("unexpected token value: %v", tokenVal)
+		}
+
+		detailPath := "/open-api/v1/auth/tokens/" + name
+		detail, err := testutil.GetClient().Get(detailPath)
+		if err != nil {
+			t.Fatalf("detail request failed: %v", err)
+		}
+		testutil.AssertSuccess(t, detail)
+		testutil.AssertDataFieldEquals(t, detail, "name", name)
+		testutil.AssertDataFieldEquals(t, detail, "scope", "SystemReadonly")
+
+		roClient := *testutil.GetClient()
+		roClient.Token = ""
+		roClient.Headers = map[string]string{"Authorization": "Token " + rawToken}
+
+		readResp, err := roClient.Get(detailPath)
+		if err != nil {
+			t.Fatalf("readonly token read failed: %v", err)
+		}
+		testutil.AssertSuccess(t, readResp)
+
+		delResp, err := roClient.Delete(detailPath)
+		if err != nil {
+			t.Fatalf("readonly token delete request failed: %v", err)
+		}
+		if delResp.ErrNum != 402 {
+			t.Errorf("expected readonly write denied ErrNum=402, got %d (%s)", delResp.ErrNum, delResp.ErrMsg)
+		}
+
+		after, err := testutil.GetClient().Get(detailPath)
+		if err != nil {
+			t.Fatalf("readback after rejected write failed: %v", err)
+		}
+		testutil.AssertSuccess(t, after)
+		testutil.AssertDataFieldEquals(t, after, "scope", "SystemReadonly")
+	})
+
+	t.Run("AUTH-9-010 非法/边界 scope 矩阵与拒绝后零变更", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			extraBody map[string]interface{}
+		}{
+			{name: "empty scope", extraBody: map[string]interface{}{"scope": ""}},
+			{name: "missing scope", extraBody: map[string]interface{}{}},
+			{name: "null scope", extraBody: map[string]interface{}{"scope": nil}},
+			{name: "case mismatch scope", extraBody: map[string]interface{}{"scope": "systemreadonly"}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tokenName := testutil.UniqueTokenName()
+				body := map[string]interface{}{"name": tokenName}
+				for k, v := range tc.extraBody {
+					body[k] = v
+				}
+
+				resp, err := testutil.GetClient().Post("/open-api/v1/auth/tokens", body)
+				if err != nil {
+					t.Fatalf("request failed: %v", err)
+				}
+				if resp.ErrNum != 422 {
+					t.Errorf("expected ErrNum=422, got ErrNum=%d, ErrMsg=%s", resp.ErrNum, resp.ErrMsg)
+				}
+
+				detail, err := testutil.GetClient().Get("/open-api/v1/auth/tokens/" + tokenName)
+				if err != nil {
+					t.Fatalf("readback request failed: %v", err)
+				}
+				if detail.ErrNum == 200 {
+					t.Errorf("rejected scope token must not be persisted, but detail returned 200 for %s", tokenName)
+				}
+			})
+		}
+	})
+
 	t.Cleanup(func() {
 		testutil.DeleteToken(tokenDup)
 	})

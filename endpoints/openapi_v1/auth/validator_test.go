@@ -15,6 +15,9 @@
 package auth
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib"
@@ -33,6 +36,16 @@ func TestTokenCreateParamValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:    "valid system readonly scope",
+			param:   &TokenCreateParam{Name: lib.PString("token_1"), Scope: lib.PString("SystemReadonly")},
+			wantErr: false,
+		},
+		{
+			name:    "valid support scope",
+			param:   &TokenCreateParam{Name: lib.PString("token_1"), Scope: lib.PString("Support")},
+			wantErr: false,
+		},
+		{
 			name:    "invalid token name",
 			param:   &TokenCreateParam{Name: lib.PString("-token"), Scope: lib.PString("System")},
 			wantErr: true,
@@ -40,6 +53,11 @@ func TestTokenCreateParamValidate(t *testing.T) {
 		{
 			name:    "invalid scope",
 			param:   &TokenCreateParam{Name: lib.PString("token_1"), Scope: lib.PString("Other")},
+			wantErr: true,
+		},
+		{
+			name:    "empty scope",
+			param:   &TokenCreateParam{Name: lib.PString("token_1"), Scope: lib.PString("")},
 			wantErr: true,
 		},
 	}
@@ -51,6 +69,73 @@ func TestTokenCreateParamValidate(t *testing.T) {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestNewTokenCreateParamBindJSON(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{
+			name:    "system scope",
+			body:    `{"name":"token_1","scope":"System"}`,
+			wantErr: false,
+		},
+		{
+			name:    "system readonly scope",
+			body:    `{"name":"token_1","scope":"SystemReadonly"}`,
+			wantErr: false,
+		},
+		{
+			name:    "support scope",
+			body:    `{"name":"token_1","scope":"Support"}`,
+			wantErr: false,
+		},
+		{
+			name:    "unsupported scope",
+			body:    `{"name":"token_1","scope":"Product"}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing scope",
+			body:    `{"name":"token_1"}`,
+			wantErr: true,
+		},
+		{
+			name:    "null scope",
+			body:    `{"name":"token_1","scope":null}`,
+			wantErr: true,
+		},
+		{
+			name:    "empty scope",
+			body:    `{"name":"token_1","scope":""}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing name",
+			body:    `{"scope":"SystemReadonly"}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid token name",
+			body:    `{"name":"-token","scope":"SystemReadonly"}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/open-api/v1/auth/tokens", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			param, err := newTokenCreateParam(req)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else if assert.NoError(t, err) {
+				assert.NotNil(t, param.Scope)
 			}
 		})
 	}

@@ -34,7 +34,7 @@ var TokenCreateEndpoint = &xreq.Endpoint{
 
 type TokenCreateParam struct {
 	Name  *string `json:"name" validate:"required,min=1"`
-	Scope *string `json:"scope" validate:"required,oneof=System Support"`
+	Scope *string `json:"scope" validate:"required"`
 }
 
 // Validate performs centralized business validation on the request parameters.
