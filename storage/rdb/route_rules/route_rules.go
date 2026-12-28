@@ -123,6 +123,28 @@ func (s *RouteRulesStorager) FetchRouteRulesByID(ctx context.Context, id int64) 
 	return routeRulesDataToParam(one), nil
 }
 
+func (s *RouteRulesStorager) FetchRouteRulesByIDs(ctx context.Context, ids []int64) (map[int64]*shared.RouteRulesParam, error) {
+	rst := make(map[int64]*shared.RouteRulesParam, len(ids))
+	if len(ids) == 0 {
+		return rst, nil
+	}
+	dbCtx, err := s.dbCtxFactory(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	list, err := dao.TRouteRulesList(dbCtx, &dao.TRouteRulesParam{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range list {
+		if one != nil {
+			rst[one.ID] = routeRulesDataToParam(one)
+		}
+	}
+	return rst, nil
+}
+
 func (s *RouteRulesStorager) FetchAllRouteRules(ctx context.Context) ([]*shared.RouteRulesParam, error) {
 	dbCtx, err := s.dbCtxFactory(ctx)
 	if err != nil {

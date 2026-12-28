@@ -37,6 +37,10 @@ func (f *fakeAPIKeyStoragerForAIRoute) FetchAPIKeyList(ctx context.Context, filt
 	return nil, nil
 }
 
+func (f *fakeAPIKeyStoragerForAIRoute) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeAPIKeyStoragerForAIRoute) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {
 	return 0, nil
 }

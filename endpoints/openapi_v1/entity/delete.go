@@ -60,13 +60,13 @@ func EntityDeleteAction(req *http.Request) (interface{}, error) {
 		return nil, xerror.WrapConflictErrorWithMsg("entity has children, cannot delete")
 	}
 
-	apiKeys, err := container.APIKeyManager.FetchAPIKeyList(req.Context(), &api_key.APIKeyFilter{
+	keyCount, err := container.APIKeyManager.CountAPIKeyList(req.Context(), &api_key.APIKeyFilter{
 		EntityID: deleteReq.EntityID,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(apiKeys) > 0 {
+	if keyCount > 0 {
 		return nil, xerror.WrapConflictErrorWithMsg("cannot delete entity with associated api-keys")
 	}
 

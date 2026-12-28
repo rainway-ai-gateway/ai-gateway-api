@@ -117,7 +117,8 @@ func entityFilterToParam(filter *entity.EntityFilter) *dao.TEntityParam {
 	}
 
 	hasCondition := filter.EntityID != nil || filter.Name != nil ||
-		filter.Type != nil || filter.ParentID != nil || filter.QuotaPlanID != nil || filter.RouteRulesID != nil
+		filter.Type != nil || filter.ParentID != nil || filter.QuotaPlanID != nil ||
+		filter.RouteRulesID != nil || len(filter.EntityIDs) > 0
 
 	if !hasCondition && (filter.Page == nil || filter.PageSize == nil) {
 		return nil
@@ -125,6 +126,7 @@ func entityFilterToParam(filter *entity.EntityFilter) *dao.TEntityParam {
 
 	param := &dao.TEntityParam{
 		EntityID:     filter.EntityID,
+		EntityIDs:    filter.EntityIDs,
 		Name:         filter.Name,
 		Type:         filter.Type,
 		ParentID:     filter.ParentID,

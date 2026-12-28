@@ -68,6 +68,7 @@ func TQuotaPlanList(dbCtx lib.DBContexter, where *TQuotaPlanParam) ([]*TQuotaPla
 
 type TQuotaPlanParam struct {
 	ID                    *int64           `db:"id"`
+	IDs                   []int64          `db:"id,in"`
 	Unlimited             *bool            `db:"unlimited"`
 	PassWhenNoEnoughQuota *bool            `db:"pass_when_no_enough_quota"`
 	Quota                 *decimal.Decimal `db:"quota"`

@@ -149,6 +149,23 @@ func (rpps *APIKeyStorager) FetchAPIKeyList(ctx context.Context,
 	return rst, nil
 }
 
+func (rpps *APIKeyStorager) CountAPIKeyList(ctx context.Context,
+	filter *api_key.APIKeyFilter) (int64, error) {
+	dbCtx, err := rpps.dbCtxFactory(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	var countFilter api_key.APIKeyFilter
+	if filter != nil {
+		countFilter = *filter
+	}
+	countFilter.Page = nil
+	countFilter.PageSize = nil
+
+	return dao.TAPIKeyCount(dbCtx, newAPIKeyFilterToParam(&countFilter))
+}
+
 func apiKeyParamToData(one *dao.TAPIKey) (*api_key.APIKeyParam, error) {
 	models := []string{"*"}
 	if one.AllowedModels != "" {

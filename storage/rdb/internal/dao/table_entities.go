@@ -70,6 +70,7 @@ func TEntityList(dbCtx lib.DBContexter, where *TEntityParam) ([]*TEntity, error)
 type TEntityParam struct {
 	ID                *int64     `db:"id"`
 	EntityID          *string    `db:"entity_id"`
+	EntityIDs         []string   `db:"entity_id,in"`
 	Name              *string    `db:"name"`
 	Description       *string    `db:"description"`
 	Type              *string    `db:"type"`

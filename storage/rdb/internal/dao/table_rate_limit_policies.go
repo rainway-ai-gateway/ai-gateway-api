@@ -64,6 +64,7 @@ func TRateLimitPolicyList(dbCtx lib.DBContexter, where *TRateLimitPolicyParam) (
 
 type TRateLimitPolicyParam struct {
 	ID             *int64     `db:"id"`
+	IDs            []int64    `db:"id,in"`
 	Enabled        *bool      `db:"enabled"`
 	MaxConcurrency *int       `db:"max_concurrency"`
 	TpmConfigs     *string    `db:"tpm_configs"`

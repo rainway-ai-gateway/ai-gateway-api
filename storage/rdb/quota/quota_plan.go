@@ -135,7 +135,8 @@ func quotaPlanFilterToParam(filter *quota.QuotaPlanFilter) *dao.TQuotaPlanParam 
 	}
 
 	return &dao.TQuotaPlanParam{
-		ID: filter.ID,
+		ID:  filter.ID,
+		IDs: filter.IDs,
 	}
 }
 

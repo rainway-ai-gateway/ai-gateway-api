@@ -41,6 +41,10 @@ type fakeAPIKeyStorager struct {
 	fetchTokenListFn func(ctx context.Context, filter *api_key.APIKeyTokenFilter) ([]*api_key.APIKeyTokenParam, error)
 }
 
+func (s *fakeAPIKeyStorager) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
+}
+
 func (s *fakeAPIKeyStorager) FetchAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
 	if s.fetchListFn != nil {
 		return s.fetchListFn(ctx, filter)

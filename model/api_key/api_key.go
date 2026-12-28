@@ -99,6 +99,7 @@ type APIKeyFilter struct {
 // APIKeyStorager interface defines storage operations for API keys
 type APIKeyStorager interface {
 	FetchAPIKeyList(ctx context.Context, filter *APIKeyFilter) ([]*APIKeyParam, error)
+	CountAPIKeyList(ctx context.Context, filter *APIKeyFilter) (int64, error)
 	CreateAPIKey(ctx context.Context, param *APIKeyParam) (int64, error)
 	UpdateAPIKey(ctx context.Context, filter *APIKeyFilter, param *APIKeyParam) (int64, error)
 	DeleteAPIKey(ctx context.Context, filter *APIKeyFilter) error
@@ -136,6 +137,24 @@ type RateLimitPolicyStorager interface {
 	UpdateRateLimitPolicy(ctx context.Context, id int64, param *shared.RateLimitPolicyParam) (int64, error)
 	DeleteRateLimitPolicy(ctx context.Context, id int64) error
 	FetchRateLimitPolicy(ctx context.Context, id int64) (*shared.RateLimitPolicyParam, error)
+}
+
+const batchInChunkSize = 500
+
+type quotaPlanBatchFetcher interface {
+	FetchQuotaPlansByIDs(ctx context.Context, ids []int64) (map[int64]*shared.QuotaPlanParam, error)
+}
+
+type rateLimitPolicyBatchFetcher interface {
+	FetchRateLimitPoliciesByIDs(ctx context.Context, ids []int64) (map[int64]*shared.RateLimitPolicyParam, error)
+}
+
+type routeRulesBatchFetcher interface {
+	FetchRouteRulesByIDs(ctx context.Context, ids []int64) (map[int64]*shared.RouteRulesParam, error)
+}
+
+type entityBatchFetcher interface {
+	FetchEntitiesByIDs(ctx context.Context, ids []string) (map[string]*shared.EntitySummary, error)
 }
 
 // NewAPIKeyManager creates a new APIKeyManager instance
@@ -211,12 +230,7 @@ func (rppm *APIKeyManager) FetchAPIKeyList(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		for _, one := range list {
-			if err := rppm.populateAssociatedData(ctx, one); err != nil {
-				return err
-			}
-		}
-		return nil
+		return rppm.populateAssociatedDataBatch(ctx, list)
 	})
 	if err != nil {
 		return nil, err
@@ -228,6 +242,11 @@ func (rppm *APIKeyManager) FetchAPIKeyList(ctx context.Context,
 	}
 
 	return
+}
+
+// CountAPIKeyList returns the number of API keys matching filter, ignoring pagination.
+func (rppm *APIKeyManager) CountAPIKeyList(ctx context.Context, filter *APIKeyFilter) (int64, error) {
+	return rppm.storager.CountAPIKeyList(ctx, filter)
 }
 
 // FetchAPIKey retrieves a single API key based on filter criteria
@@ -258,7 +277,7 @@ func (rppm *APIKeyManager) FetchAPIKey(ctx context.Context,
 	return
 }
 
-func (rppm *APIKeyManager) populateAssociatedData(ctx context.Context, one *APIKeyParam) error {
+func initAssociatedDefaults(one *APIKeyParam) {
 	if one.QuotaPlan == nil {
 		one.QuotaPlan = &shared.QuotaPlanParam{}
 	}
@@ -275,6 +294,244 @@ func (rppm *APIKeyManager) populateAssociatedData(ctx context.Context, one *APIK
 	if one.RouteRules.Rules == nil {
 		one.RouteRules.Rules = []*shared.AiRouteRuleParam{}
 	}
+}
+
+func (rppm *APIKeyManager) populateAssociatedDataBatch(ctx context.Context, list []*APIKeyParam) error {
+	if len(list) == 0 {
+		return nil
+	}
+
+	quotaPlanIDSet := make(map[int64]struct{})
+	rateLimitPolicyIDSet := make(map[int64]struct{})
+	routeRulesIDSet := make(map[int64]struct{})
+	entityIDSet := make(map[string]struct{})
+	for _, one := range list {
+		if one == nil {
+			continue
+		}
+		initAssociatedDefaults(one)
+		if one.QuotaPlanID != nil {
+			quotaPlanIDSet[*one.QuotaPlanID] = struct{}{}
+		}
+		if one.RateLimitPolicyID != nil {
+			rateLimitPolicyIDSet[*one.RateLimitPolicyID] = struct{}{}
+		}
+		if one.RouteRulesID != nil {
+			routeRulesIDSet[*one.RouteRulesID] = struct{}{}
+		}
+		if one.EntityID != nil && *one.EntityID != "" {
+			entityIDSet[*one.EntityID] = struct{}{}
+		}
+	}
+
+	quotaPlanIDs := make([]int64, 0, len(quotaPlanIDSet))
+	for id := range quotaPlanIDSet {
+		quotaPlanIDs = append(quotaPlanIDs, id)
+	}
+	rateLimitPolicyIDs := make([]int64, 0, len(rateLimitPolicyIDSet))
+	for id := range rateLimitPolicyIDSet {
+		rateLimitPolicyIDs = append(rateLimitPolicyIDs, id)
+	}
+	routeRulesIDs := make([]int64, 0, len(routeRulesIDSet))
+	for id := range routeRulesIDSet {
+		routeRulesIDs = append(routeRulesIDs, id)
+	}
+	entityIDs := make([]string, 0, len(entityIDSet))
+	for id := range entityIDSet {
+		entityIDs = append(entityIDs, id)
+	}
+
+	if err := rppm.batchPopulateQuotaPlans(ctx, list, quotaPlanIDs); err != nil {
+		return err
+	}
+	if err := rppm.batchPopulateRateLimitPolicies(ctx, list, rateLimitPolicyIDs); err != nil {
+		return err
+	}
+	if err := rppm.batchPopulateRouteRules(ctx, list, routeRulesIDs); err != nil {
+		return err
+	}
+	return rppm.batchPopulateEntities(ctx, list, entityIDs)
+}
+
+func (rppm *APIKeyManager) batchPopulateQuotaPlans(ctx context.Context, list []*APIKeyParam, ids []int64) error {
+	if len(ids) == 0 || rppm.quotaPlanStorager == nil {
+		return nil
+	}
+	if bf, ok := rppm.quotaPlanStorager.(quotaPlanBatchFetcher); ok {
+		plans := make(map[int64]*shared.QuotaPlanParam)
+		for start := 0; start < len(ids); start += batchInChunkSize {
+			end := start + batchInChunkSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			part, err := bf.FetchQuotaPlansByIDs(ctx, ids[start:end])
+			if err != nil {
+				return err
+			}
+			for id, p := range part {
+				plans[id] = p
+			}
+		}
+		for _, one := range list {
+			if one == nil || one.QuotaPlanID == nil {
+				continue
+			}
+			if p, hit := plans[*one.QuotaPlanID]; hit && p != nil {
+				// 按值拷贝，避免共享同一 *QuotaPlanParam 指针时后续填充 Balance 互相覆盖。
+				planCopy := *p
+				planCopy.Balance = nil
+				one.QuotaPlan = &planCopy
+			}
+		}
+		return nil
+	}
+	for _, one := range list {
+		if one == nil || one.QuotaPlanID == nil {
+			continue
+		}
+		plan, err := rppm.quotaPlanStorager.FetchQuotaPlan(ctx, *one.QuotaPlanID)
+		if err != nil {
+			return err
+		}
+		if plan != nil {
+			one.QuotaPlan = plan
+		}
+	}
+	return nil
+}
+
+func (rppm *APIKeyManager) batchPopulateRateLimitPolicies(ctx context.Context, list []*APIKeyParam, ids []int64) error {
+	if len(ids) == 0 || rppm.rateLimitPolicyStorager == nil {
+		return nil
+	}
+	if bf, ok := rppm.rateLimitPolicyStorager.(rateLimitPolicyBatchFetcher); ok {
+		policies := make(map[int64]*shared.RateLimitPolicyParam)
+		for start := 0; start < len(ids); start += batchInChunkSize {
+			end := start + batchInChunkSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			part, err := bf.FetchRateLimitPoliciesByIDs(ctx, ids[start:end])
+			if err != nil {
+				return err
+			}
+			for id, p := range part {
+				policies[id] = p
+			}
+		}
+		for _, one := range list {
+			if one == nil || one.RateLimitPolicyID == nil {
+				continue
+			}
+			if p, hit := policies[*one.RateLimitPolicyID]; hit && p != nil {
+				one.RateLimitPolicy = p
+			}
+		}
+		return nil
+	}
+	for _, one := range list {
+		if one == nil || one.RateLimitPolicyID == nil {
+			continue
+		}
+		policy, err := rppm.rateLimitPolicyStorager.FetchRateLimitPolicy(ctx, *one.RateLimitPolicyID)
+		if err != nil {
+			return err
+		}
+		if policy != nil {
+			one.RateLimitPolicy = policy
+		}
+	}
+	return nil
+}
+
+func (rppm *APIKeyManager) batchPopulateRouteRules(ctx context.Context, list []*APIKeyParam, ids []int64) error {
+	if len(ids) == 0 || rppm.routeRulesStorager == nil {
+		return nil
+	}
+	if bf, ok := rppm.routeRulesStorager.(routeRulesBatchFetcher); ok {
+		rules := make(map[int64]*shared.RouteRulesParam)
+		for start := 0; start < len(ids); start += batchInChunkSize {
+			end := start + batchInChunkSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			part, err := bf.FetchRouteRulesByIDs(ctx, ids[start:end])
+			if err != nil {
+				return err
+			}
+			for id, r := range part {
+				rules[id] = r
+			}
+		}
+		for _, one := range list {
+			if one == nil || one.RouteRulesID == nil {
+				continue
+			}
+			if r, hit := rules[*one.RouteRulesID]; hit && r != nil {
+				one.RouteRules = r
+			}
+		}
+		return nil
+	}
+	for _, one := range list {
+		if one == nil || one.RouteRulesID == nil {
+			continue
+		}
+		rule, err := rppm.routeRulesStorager.FetchRouteRulesByID(ctx, *one.RouteRulesID)
+		if err != nil {
+			return err
+		}
+		if rule != nil {
+			one.RouteRules = rule
+		}
+	}
+	return nil
+}
+
+func (rppm *APIKeyManager) batchPopulateEntities(ctx context.Context, list []*APIKeyParam, ids []string) error {
+	if len(ids) == 0 || rppm.entityStorager == nil {
+		return nil
+	}
+	if bf, ok := rppm.entityStorager.(entityBatchFetcher); ok {
+		entities := make(map[string]*shared.EntitySummary)
+		for start := 0; start < len(ids); start += batchInChunkSize {
+			end := start + batchInChunkSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			part, err := bf.FetchEntitiesByIDs(ctx, ids[start:end])
+			if err != nil {
+				return err
+			}
+			for id, e := range part {
+				entities[id] = e
+			}
+		}
+		for _, one := range list {
+			if one == nil || one.EntityID == nil {
+				continue
+			}
+			if e, hit := entities[*one.EntityID]; hit {
+				one.Entity = e
+			}
+		}
+		return nil
+	}
+	for _, one := range list {
+		if one == nil || one.EntityID == nil {
+			continue
+		}
+		entity, err := rppm.entityStorager.FetchEntity(ctx, &shared.EntityFilter{EntityID: one.EntityID})
+		if err != nil {
+			return err
+		}
+		one.Entity = entity
+	}
+	return nil
+}
+
+func (rppm *APIKeyManager) populateAssociatedData(ctx context.Context, one *APIKeyParam) error {
+	initAssociatedDefaults(one)
 
 	if one.QuotaPlanID != nil && rppm.quotaPlanStorager != nil {
 		quotaPlan, err := rppm.quotaPlanStorager.FetchQuotaPlan(ctx, *one.QuotaPlanID)

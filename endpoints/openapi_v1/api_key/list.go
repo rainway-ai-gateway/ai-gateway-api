@@ -91,16 +91,12 @@ func ListAction(req *http.Request) (interface{}, error) {
 		return nil, err
 	}
 
-	// total counts the whole filtered collection; reuse the same filters so it
-	// never drifts from list (issue #303).
-	countFilter := *filter
-	countFilter.Page = nil
-	countFilter.PageSize = nil
-	allList, err := container.APIKeyManager.FetchAPIKeyList(req.Context(), &countFilter)
+	// total counts the whole filtered collection via COUNT(*) without loading
+	// or populating unpaginated rows (issue #337).
+	total, err := container.APIKeyManager.CountAPIKeyList(req.Context(), filter)
 	if err != nil {
 		return nil, err
 	}
-	total := len(allList)
 
 	if list == nil {
 		list = []*api_key.APIKeyParam{}
@@ -111,7 +107,7 @@ func ListAction(req *http.Request) (interface{}, error) {
 	}
 	resp.Pagination.Page = page
 	resp.Pagination.PageSize = pageSize
-	resp.Pagination.Total = total
+	resp.Pagination.Total = int(total)
 
 	return resp, nil
 }
@@ -123,15 +119,10 @@ func newResponse(ctx context.Context, list []*api_key.APIKeyParam) ([]*api_key.A
 	}
 	readonly := v.IsSystemReadonly()
 
-	for i, one := range list {
-		if one.Key != nil {
-			remainingQuota, err := api_key.GetRemainingQuota(ctx, container.QuotaCacheSingleton, one)
-			if err != nil {
-				return nil, err
-			}
-			list[i].RemainingQuota = remainingQuota
-			if readonly {
-				*list[i].Key = xmask.Secret(*one.Key)
+	if readonly {
+		for _, one := range list {
+			if one.Key != nil {
+				*one.Key = xmask.Secret(*one.Key)
 			}
 		}
 	}

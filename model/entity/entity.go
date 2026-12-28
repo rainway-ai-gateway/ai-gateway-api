@@ -43,14 +43,15 @@ type EntityParam struct {
 
 // EntityFilter 定义 Entity 过滤条件
 type EntityFilter struct {
-	EntityID     *string `form:"id"`
-	Name         *string `form:"name"`
-	Type         *string `form:"type"`
-	ParentID     *string `form:"parent_id"`
-	QuotaPlanID  *int64  `form:"quota_plan_id"`
-	RouteRulesID *int64  `form:"route_rules_id"`
-	Page         *int    `form:"page"`
-	PageSize     *int    `form:"page_size"`
+	EntityID     *string  `form:"id"`
+	EntityIDs    []string `form:"-"`
+	Name         *string  `form:"name"`
+	Type         *string  `form:"type"`
+	ParentID     *string  `form:"parent_id"`
+	QuotaPlanID  *int64   `form:"quota_plan_id"`
+	RouteRulesID *int64   `form:"route_rules_id"`
+	Page         *int     `form:"page"`
+	PageSize     *int     `form:"page_size"`
 }
 
 // EntityStorager 定义 Entity 存储接口

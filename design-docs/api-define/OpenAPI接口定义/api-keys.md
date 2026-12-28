@@ -297,7 +297,7 @@
 
 | 参数名 | 类型 | 参数含义 | 补充描述 |
 | - | - | - | - |
-| list | []APIKey | API-Key列表 | 元素字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`） |
+| list | []APIKey | API-Key列表 | 元素字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`，由服务端批量读取实时余额填充）；关联的`quota_plan`/`rate_limit_policy`/`route_rules`/`entity`完整返回。接口不返回顶层`remaining_quota`字段，剩余额度统一读取`quota_plan.balance.remaining` |
 | pagination | object | 分页信息 | 包含`page`、`page_size`、`total`；未传分页参数时为 `page=1`、`page_size=20`；`total` 为满足 `enabled`/`entity_id`/`unlimited_quota` 过滤条件的总条数 |
 
 ---
@@ -321,7 +321,7 @@
 
 **返回数据（Data内容）**
 
-字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`）。
+字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`）。与列表一致，不返回顶层`remaining_quota`字段，剩余额度统一读取`quota_plan.balance.remaining`。
 
 ---
 

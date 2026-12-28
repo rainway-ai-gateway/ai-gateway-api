@@ -17,9 +17,11 @@ package api_key
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	_ "github.com/glebarez/go-sqlite"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/api_key"
 	"github.com/rainway-ai-gateway/ai-gateway-api/stateful"
@@ -145,4 +147,102 @@ func TestCreateAPIKey_OmittedModelsSubnetDefaultToAll(t *testing.T) {
 	one := fetchOne(t, storager, id)
 	assert.Equal(t, []string{"*"}, one.Models)
 	assert.Equal(t, []string{"*"}, one.Subnet)
+}
+
+func TestCountAPIKeyList_IgnoresPageAndMatchesFilters(t *testing.T) {
+	storager := setupTestStorager(t)
+	ctx := context.Background()
+	product := "AI_product"
+
+	type seed struct {
+		id             string
+		enable         bool
+		unlimitedQuota bool
+		entityID       string
+		product        string
+	}
+	seeds := []seed{
+		{"cnt-k1", true, false, "ent-a", product},
+		{"cnt-k2", true, false, "ent-a", product},
+		{"cnt-k3", true, true, "", product},
+		{"cnt-k4", false, false, "ent-a", product},
+		{"cnt-k5", true, false, "ent-b", product},
+		{"cnt-k6", true, false, "ent-a", "other-product"},
+	}
+	dbCtx, err := storager.dbCtxFactory(ctx)
+	require.NoError(t, err)
+	for _, s := range seeds {
+		var entityID interface{}
+		if s.entityID != "" {
+			entityID = s.entityID
+		}
+		_, err := dbCtx.Execer().ExecContext(ctx,
+			`INSERT INTO api_keys (id, enable, api_key, description, unlimited_quota, product_name, expired_time, entity_id)
+			 VALUES (?, ?, ?, '', ?, ?, -1, ?)`,
+			s.id, s.enable, "plain-"+s.id, s.unlimitedQuota, s.product, entityID)
+		require.NoError(t, err)
+	}
+
+	enabled, unlimited, disabled := true, true, false
+	entA := "ent-a"
+
+	// 带分页参数时必须忽略分页，且过滤条件与列表一致。
+	page, pageSize := 1, 1
+	countFilter := &api_key.APIKeyFilter{
+		ProductName: &product, Enabled: &enabled, EntityID: &entA, Page: &page, PageSize: &pageSize,
+	}
+	got, err := storager.CountAPIKeyList(ctx, countFilter)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), got)
+
+	listFilter := &api_key.APIKeyFilter{
+		ProductName: &product, Enabled: &enabled, EntityID: &entA, Page: &page, PageSize: &pageSize,
+	}
+	allList, err := storager.FetchAPIKeyList(ctx, listFilter)
+	require.NoError(t, err)
+	assert.Len(t, allList, 1)
+
+	got, err = storager.CountAPIKeyList(ctx, &api_key.APIKeyFilter{ProductName: &product, Enabled: &disabled})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), got)
+
+	got, err = storager.CountAPIKeyList(ctx, &api_key.APIKeyFilter{ProductName: &product, UnlimitedQuota: &unlimited})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), got)
+
+	got, err = storager.CountAPIKeyList(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(6), got)
+
+	beforeMetric := countAccessSQLMetric(t, "count(*)", "api_keys")
+	got, err = storager.CountAPIKeyList(ctx, &api_key.APIKeyFilter{EntityID: lib.PString("missing-ent")})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), got)
+	afterMetric := countAccessSQLMetric(t, "count(*)", "api_keys")
+	// COUNT(*) 查询也计入 sql_access 指标，单次调用增量为 1
+	assert.Equal(t, float64(1), afterMetric-beforeMetric)
+}
+
+func countAccessSQLMetric(t *testing.T, sub1, sub2 string) float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, mf := range families {
+		if mf.GetName() != "sql_access" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labelSQL := ""
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "sql" {
+					labelSQL = strings.ToLower(lp.GetValue())
+				}
+			}
+			if strings.Contains(labelSQL, strings.ToLower(sub1)) && strings.Contains(labelSQL, strings.ToLower(sub2)) {
+				sum += m.GetCounter().GetValue()
+			}
+		}
+	}
+	return sum
 }

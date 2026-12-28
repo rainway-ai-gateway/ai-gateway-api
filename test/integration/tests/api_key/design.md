@@ -2,7 +2,7 @@
 
 ## 1. 模块概述
 
-API-Key 模块负责 API-Key 的管理，包括创建、查询、更新、删除 API-Key；管理 API-Key 的配额计划（QuotaPlan）、限流策略（RateLimitPolicy）、路由规则（RouteRules）及 Entity 挂载关系。v0.3.0 起支持导入外部 `key`，且列表/详情接口的 `quota_plan` 包含实时 `balance`；`PUT/PATCH` 更新时 `key` 字段忽略。配额计划 `unit` 支持 `total_token` 与 `RMB`，金额型配额使用 `DECIMAL(18,8)` 存储，余额从 Redis 实时读取，精度为 1e8。
+API-Key 模块负责 API-Key 的管理，包括创建、查询、更新、删除 API-Key；管理 API-Key 的配额计划（QuotaPlan）、限流策略（RateLimitPolicy）、路由规则（RouteRules）及 Entity 挂载关系。v0.3.0 起支持导入外部 `key`，且列表/详情接口的 `quota_plan` 包含实时 `balance`；`PUT/PATCH` 更新时 `key` 字段忽略。配额计划 `unit` 支持 `total_token` 与 `RMB`，金额型配额使用 `DECIMAL(18,8)` 存储，余额从 Redis 实时读取，精度为 1e8。列表查询在服务端采用关联对象批量预加载与 `COUNT(*)` 计算 `pagination.total`（issue #337），返回完整 `quota_plan`（含 `balance`）/`rate_limit_policy`/`route_rules`/`entity`；列表与详情均不返回顶层 `remaining_quota` 字段，剩余额度统一读取 `quota_plan.balance.remaining`。
 
 ## 2. 接口列表
 
@@ -23,7 +23,7 @@ API-Key 模块负责 API-Key 的管理，包括创建、查询、更新、删除
 | 接口 | 测试用例数 |
 |------|-----------|
 | 创建 API-Key | 11 |
-| 查询 API-Key 列表 | 3 |
+| 查询 API-Key 列表 | 13 |
 | 查询单个 API-Key | 2 |
 | 全量更新 API-Key | 5 |
 | 部分更新 API-Key | 5 |
@@ -32,7 +32,7 @@ API-Key 模块负责 API-Key 的管理，包括创建、查询、更新、删除
 | 重置配额余额 | 3 |
 | 更新配额计划（余额差异化调整） | 6 |
 | batch_limits 专项（AK-BL） | 5 |
-| **合计** | **44** |
+| **合计** | **56** |
 
 ## 4. 认证方式
 
@@ -682,13 +682,15 @@ api_key/
 
 | 参数名 | 类型 | 说明 |
 |--------|------|------|
-| list | []APIKey | API-Key 列表 |
+| list | []APIKey | API-Key 列表（关联对象完整返回） |
 | pagination | object | 分页信息 |
 | pagination.page | int | 当前页码 |
 | pagination.page_size | int | 每页条数 |
-| pagination.total | int | 总条数 |
+| pagination.total | int | 满足过滤条件的总条数（服务端通过 `COUNT(*)` 计算，与分页无关） |
 
-> 列表元素 `quota_plan` 包含 `balance` 字段。
+> - 列表元素 `quota_plan` 包含 `balance` 字段（由 model 层批量读取 Redis 实时填充）。
+> - 列表元素完整返回 `quota_plan`/`rate_limit_policy`/`route_rules`/`entity`，嵌套内容应与详情 `GET /api-keys/{id}` 一致。
+> - 列表不返回顶层 `remaining_quota` 字段，剩余额度统一读取 `quota_plan.balance.remaining`（issue #337 契约，见 `api-keys.md` §2.2）。
 
 ### 7.3 测试场景总览
 
@@ -697,6 +699,16 @@ api_key/
 | AK-2-001 | 列表返回包含 balance | 正常参数 | balance.used + balance.remaining = quota |
 | AK-2-002 | 列表分页参数 | 边界值 | page=1&page_size=1 |
 | AK-2-003 | 按 enabled 过滤 | 正常参数 | 仅返回指定状态 |
+| AK-2-004 | 无分页参数时的默认分页 | 默认行为 | 无参时 page=1/page_size=20，list ≤20（#303） |
+| AK-2-005 | 相邻页不重复 | 分页一致性 | page=1/page_size=1 与 page=2/page_size=1 的 id 不同（#303） |
+| AK-2-006 | 非法分页值仍返回 422 | 异常参数 | page=0/-1、page_size=0/101 均 422 且文案归因字段（#303） |
+| AK-2-007 | 过滤条件下 total 与 list 一致 | 过滤一致性 | enabled=false/true 时 total=过滤后总数（#303） |
+| AK-2-008 | 组合过滤与多页 total 一致性（COUNT(*) 口径） | 过滤/分页矩阵 | entity_id + enabled + unlimited_quota 组合下多页 total 稳定、ID 集合精确无重无漏（#337） |
+| AK-2-009 | 批量预加载嵌套字段与详情一致且不含 remaining_quota | 响应契约一致性 | RMB/TPM/RPM/batch_limits/route_rules/entity 与详情逐项相等；不返回顶层 remaining_quota（#337） |
+| AK-2-010 | 批量实时余额读取与欠费口径 | 数值口径回归锁 | 两个 key 不同 Redis 剩余量及欠费（remaining 为负）下 used/remaining 口径与详情一致（#337/#1476） |
+| AK-2-011 | 超 20 条时无分页参数仍默认 20 条且跨页不重复 | 默认分页边界 | 25 条数据无参请求只返回 20 条、total=25，page=2 补余下 5 条且无重复（#303/#337） |
+| AK-2-012 | 列表 SQL 查询条数常数级性能锁（sql_access 指标） | 性能回归锁 | 通过 sql_access 指标断言每次列表请求分页 SELECT=1、COUNT(*)=1、4 类关联 IN 各=1，且 page_size=1 与 20 完全相同（#337） |
+| AK-2-013 | 列表 Redis 命令数增量与页大小无关（批量 MGET） | 性能回归锁 | 通过 miniredis CommandCount 断言 5 次请求总 Redis 命令增量不随页大小（1 vs 20）线性增长，证明消除逐 key GET（#337） |
 
 ### 7.4 测试场景详细设计
 
@@ -806,6 +818,297 @@ enabled=false
 |------|--------|---------|
 | list | 数组 | IsArray |
 | list[*].enabled | 全部为 false | Equals |
+
+---
+
+#### 7.4.4 AK-2-004：无分页参数时的默认分页（默认行为，#303）
+
+##### 设计思路
+
+验证 #303 合同：未携带 `page`/`page_size` 时返回默认 `page=1`、`page_size=20`，`list` 长度不超过 20。
+
+##### 前提数据准备
+
+`TestAPIKey_List` 已创建 2 个测试 API-Key。
+
+##### 执行步骤
+
+1. 发送不带 query 的 `GET /open-api/v1/api-keys`。
+2. 校验 `pagination` 与 `len(list)`。
+
+##### 请求参数
+
+无。
+
+##### 预期返回结果
+
+- **ErrNum**：200；`pagination.page=1`、`page_size=20`、`total=2`；`len(list) ≤ 20`。
+
+---
+
+#### 7.4.5 AK-2-005：相邻页不重复（分页一致性，#303）
+
+##### 设计思路
+
+验证 `LIMIT/OFFSET` 下推后相邻页不会返回同一条记录。
+
+##### 前提数据准备
+
+至少存在 2 条 API-Key。
+
+##### 执行步骤
+
+1. 分别请求 `page=1&page_size=1` 与 `page=2&page_size=1`。
+2. 比较两次返回的 `list[0].id`。
+
+##### 请求参数
+
+`page=1&page_size=1`、`page=2&page_size=1`。
+
+##### 预期返回结果
+
+- **ErrNum**：200；两次 `list` 长度均为 1，且两个 `id` 不相等。
+
+---
+
+#### 7.4.6 AK-2-006：非法分页值仍返回 422（异常参数，#303）
+
+##### 设计思路
+
+默认回填不得放宽严格校验接口的非法值校验；断言错误码与可归因字段文案。
+
+##### 前提数据准备
+
+无。
+
+##### 执行步骤
+
+1. 依次请求 `page=0`、`page=-1`、`page_size=0`、`page_size=101`。
+2. 断言 422 及字段相关文案。
+
+##### 请求参数
+
+`{"page":"0"}`、`{"page":"-1"}`、`{"page_size":"0"}`、`{"page_size":"101"}`。
+
+##### 预期返回结果
+
+- 全部 **ErrNum=422**；`ErrMsg` 分别包含 `page must be > 0` 或 `page_size must be between 1 and 100`。
+
+---
+
+#### 7.4.7 AK-2-007：过滤条件下 total 与 list 一致（过滤一致性，#303）
+
+##### 设计思路
+
+`total` 必须统计满足过滤条件的总条数，而非未过滤全表。
+
+##### 前提数据准备
+
+1 个 `enabled=true` 和 1 个 `enabled=false` 的 API-Key（本测试函数基线 fixture）。
+
+##### 执行步骤
+
+1. 分别请求 `enabled=false` 和 `enabled=true`（不传分页参数）。
+
+##### 请求参数
+
+`{"enabled":"false"}`、`{"enabled":"true"}`。
+
+##### 预期返回结果
+
+- **ErrNum**：200；`page=1, page_size=20, total=1`，`len(list)=1` 且元素 `enabled` 与过滤值一致。
+
+---
+
+#### 7.4.8 AK-2-008：组合过滤与多页 total 一致性（过滤/分页矩阵，issue #337）
+
+##### 设计思路
+
+#337 将 `total` 改为 `COUNT(*)`。本用例按集成测试 skill 家族 11（查询/过滤参数矩阵）与口径回归锁要求，验证带多个过滤条件与多页拉取时，`COUNT(*)` 的 WHERE 条件与分页查询完全一致：跨页 `total` 恒定、各页 ID 无重复、全部 ID 并集恰好等于预期的过滤 ID 集合（使用 `ElementsMatch` 精确匹配，不用 `Contains`）。所有请求显式带 `entity_id=<entList>`，与库中其他 fixture 隔离。
+
+##### 前提数据准备
+
+1. 创建唯一 Entity-Type（level=1）与 Entity `entList`，测试结束按「删 API-Key → 删 Entity → 删 Entity-Type」顺序清理。
+2. 在 `entList` 下通过 POST `/open-api/v1/api-keys` 创建 25 个 API-Key（编号 `i=0..24`）：`enabled` 取 `i%2==0`（13 个 true、12 个 false），`unlimited_quota` 取 `i%5==0`（5 个 true）。`entity_id` 过滤下 `total` 不受库中其他 key 影响。
+
+##### 执行步骤
+
+1. 请求 `entity_id=<entList>&page_size=10` 的 `page=1/2/3`，收集 3 页 `list` 的 `id` 并记录每页 `pagination.total`。
+2. 请求 `entity_id=<entList>&enabled=true&page_size=20`。
+3. 请求 `entity_id=<entList>&enabled=true&unlimited_quota=true&page_size=20`。
+4. 请求 `entity_id=<entList>&enabled=false&page_size=10` 的 `page=1/2`。
+
+##### 请求参数
+
+见步骤中的各组组合（全部显式包含 `entity_id`）。
+
+##### 预期返回结果
+
+- 全部 **ErrNum=200**：
+  - 无额外过滤：三页 `total` 均为 **25**，`len(list)` 依次为 **10、10、5**；25 个 ID 两两不重复且与创建的 25 个 ID 精确相等（`ElementsMatch`）。
+  - `enabled=true`：`total=13`，`len(list)=13`，全部元素 `enabled==true`，ID 集合等于预期的 13 个 ID。
+  - `enabled=true&unlimited_quota=true`：`total=3`，`len(list)=3`，所有元素同时满足 `enabled==true && unlimited_quota==true`，ID 集合等于预期 3 个 ID（`i=0,10,20`）。
+  - `enabled=false`：两页 `total` 均为 **12**，`len(list)` 为 **10、2**，两页 ID 不重复且合并为预期 12 个 ID。
+
+---
+
+#### 7.4.9 AK-2-009：批量预加载嵌套字段与详情一致且不含 remaining_quota（响应契约一致性，issue #337）
+
+##### 设计思路
+
+批量预加载最容易出现的回归是「批量转换与单查转换字段/空值形态不一致」或「map 键映射错对象」。本用例对 3 种形态 key 做列表元素与详情接口的嵌套对象逐字段相等断言（skill 家族 8/9 与反面模式 5：以 `api-keys.md` 数据模型合同为准），覆盖 RMB 四位小数、TPM/RPM/batch_limits、不同 route_rules 规则、entity 摘要及无外键默认占位。同时锁定合同新增的「不返回顶层 `remaining_quota`」。
+
+##### 前提数据准备
+
+1. 在组 fixture 的 Entity-Type 下创建独立 Entity `entFull`（避免影响 `entList` 计数），组结束清理。
+2. 创建三个挂载到 `entFull` 的 key：
+   - **Key A**：`quota_plan` 设 `{"unlimited":false,"quota":1234.5678,"unit":"RMB","reset_period":"monthly","pass_when_no_enough_quota":true}`；`rate_limit_policy` 设 `enabled=true` 且含 1 条 TPM、1 条 RPM、`max_concurrency=5` 和 `batch_limits={"max_create_rpm":30}`；`route_rules` 设 `enabled=true`、`rules=[{name:"r-a",cond:"default_t()",targets:[{cluster_name:"cluster-a-337",model:"",weight:100}],fallbacks:[]}]`。
+   - **Key B**：不同配额 `{"unlimited":false,"quota":500,"unit":"total_token","reset_period":"never"}`，`route_rules` 规则名为 `"r-b"`、集群为 `"cluster-b-337"`，限流策略省略（走默认）。
+   - **Key C**：最小创建（只传 `description` 和 `entity_id`），使用默认配额/限流/路由规则。
+   - 已核实：`route_rules` 的 `targets[].cluster_name` 不校验必须引用已存在集群（既有 `AK-5-002` 以 `cluster_name="cluster1"` 断言 200，`create_test.go` 亦使用 `"c1"`），可直接使用独立命名的集群名构造非空路由规则。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/api-keys?entity_id=<entFull>&page_size=20`。
+2. 对 Key A/B/C 分别请求详情 `GET /open-api/v1/api-keys/{id}`。
+3. 在列表中找到对应 `id` 的元素，与详情逐字段比较 `quota_plan`、`rate_limit_policy`、`route_rules`、`entity`。
+4. 检查列表与详情 JSON 中 `"remaining_quota"` 键不存在。
+5. 额外断言 Key B 的规则名为 `"r-b"`（非 `"r-a"`），Key A 的 `quota` 数值为 `1234.5678`。
+
+##### 请求参数
+
+列表 `{"entity_id":"<entFull>","page_size":"20"}`；详情 URI `id=<idA|idB|idC>`。
+
+##### 预期返回结果
+
+- 列表与三个详情请求均 **ErrNum=200**。
+- 每个 key 的 `list[i].quota_plan` / `rate_limit_policy` / `route_rules` / `entity` 与详情 `Data` 中对应字段 `assert.Equal`（反序列化 map 深度相等）完全相等。
+- `list` 与详情中 `remaining_quota` 键均**不存在**（`_, ok := m["remaining_quota"]; assert.False(t, ok)`）。
+- Key A 的 `quota_plan.quota` 精确为 `1234.5678`；Key B 的 `route_rules.rules[0].name` 为 `"r-b"`；Key C 的 `route_rules.enabled=false`、`rules` 为空数组、`entity.name` 与 `entFull` 名称一致。
+
+---
+
+#### 7.4.10 AK-2-010：批量实时余额读取与欠费口径（数值口径回归锁，issue #337 / #1476）
+
+##### 设计思路
+
+去掉 `newResponse` 中的 `GetRemainingQuota` 后，余额必须完全依赖 `populateQuotaBalances` 的批量 MGET 结果。用 `sm.SetQuotaRemaining` 直接写入两个不同剩余量（含负数欠费）锁定批量 MGET 映射和 `fillQuotaBalance` 的 #1476 口径，防止批量 map 错位或重复 Redis 读取覆盖 `balance`。
+
+##### 前提数据准备
+
+1. 创建独立 Entity `entBal` 避免干扰其他子用例。
+2. 在其下创建两个有限配额 API-Key（`quota_plan={"unlimited":false,"quota":1000,"unit":"total_token","reset_period":"never"}`）。从详情响应取各自明文 `key` 值作为 ownerKey。
+
+##### 执行步骤
+
+1. 调用 `sm.SetQuotaRemaining(keyAValue, 600, "total_token")` 和 `sm.SetQuotaRemaining(keyBValue, -50, "total_token")`。
+2. 请求 `GET /open-api/v1/api-keys?entity_id=<entBal>&page_size=20`。
+3. 分别断言两个 key 的 `quota_plan.balance`，并与各自详情 `quota_plan.balance` 对比。
+
+##### 请求参数
+
+`{"entity_id":"<entBal>","page_size":"20"}`。
+
+##### 预期返回结果
+
+- **ErrNum=200**；两个 key 均带 `quota_plan.balance`：
+  - Key A：`used=400`、`remaining=600`。
+  - Key B（欠费 `remaining=-50`）：按 #1476 与 `fillQuotaBalance` 合同，`used=1050`（如实反映超额消耗）、`remaining=0`（对外展示钳零）。
+- 列表与详情的 `quota_plan.balance` 完全相等。
+
+---
+
+#### 7.4.11 AK-2-011：超 20 条时无分页参数仍默认 20 条且跨页不重复（默认分页边界，#303/#337）
+
+##### 设计思路
+
+Issue #337 提到老前端不带 `page/page_size` 调列表。合同（`api-keys.md` §2.2）规定无参默认 `page=1/page_size=20`；本用例在数据量（25）超过一页（20）时锁定无参行为，防止回归为「无参返回全量」或「只改了分页元数据却仍返回全量」（skill 家族 12 合同一致性核对）。
+
+##### 前提数据准备
+
+复用 `AK-2-008` 创建的 `entList` 下 25 个 API-Key（`AK-2-011` 在 `AK-2-008` 之后顺序执行，两者共享组级 fixture，由组级 `t.Cleanup` 统一清理）。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/api-keys?entity_id=<entList>`（**不传** `page` 与 `page_size`）。
+2. 请求 `GET /open-api/v1/api-keys?entity_id=<entList>&page=2`（只传 `page`）。
+3. 对比两页的 ID 集合与总数元数据。
+
+##### 请求参数
+
+`{"entity_id":"<entList>"}`、`{"entity_id":"<entList>","page":"2"}`。
+
+##### 预期返回结果
+
+- 两次均 **ErrNum=200**：
+  - 第一次：`page=1, page_size=20, total=25`，`len(list)=20`（恰好 20 条，证明 `LIMIT` 生效）。
+  - 第二次（只传 `page`）：`page=2, page_size=20, total=25`，`len(list)=5`。
+  - 两页 20 + 5 个 ID 合并后与 25 个 fixture ID `ElementsMatch`（无重复、无遗漏）。
+
+---
+
+#### 7.4.12 本组用例的数据隔离与清理约定（实现约束）
+
+- 以上 `AK-2-008`~`AK-2-011` 放在 `tests/api_key/list/list_test.go` 的同一组内聚辅助函数中顺序执行，**不调用 `t.Parallel()`**；通过 `entity_id` 过滤与组级独立 Entity 隔离数据。
+- 由于 `TestAPIKey_List` 既有的 `AK-2-004`/`AK-2-007` 断言无参/`enabled` 过滤的 `total` 恒为 2，新子用例必须在 `TestAPIKey_List` 内部、`AK-2-007` 断言**之后**执行，并通过组级 `t.Cleanup` 在该测试函数返回前彻底删除新增的 API-Key、Entity、Entity-Type（`DeleteAPIKey` → `DeleteEntity` → `DeleteEntityType`），不得污染同包后续测试函数。
+- 只读角色列表/详情掩码由既有 `tests/auth/readonly_admin` 的 `AUTH-16-010`/`AUTH-16-011` 覆盖（走同一个 `newResponse`）；Entity 挂载计数检查由既有 `tests/entity/delete` 的 `E-6-001`（无挂载可删 200）与 `E-6-003`（有挂载 409 且回读 Entity 不变）覆盖，纳入 Phase 9 回归命令。Schema 校验器仅检查声明字段不拒绝额外字段，本次无 schema 字段变更，`APIKeyListItemSchema` 保持不变并在 Phase 8 跑全量 schema 测试确认。
+
+---
+
+#### 7.4.13 AK-2-012：列表 SQL 查询条数常数级性能锁（性能回归锁，issue #337）
+
+##### 设计思路
+
+针对性能优化补做进程级集成验证，断言依据 `api-keys.md` 契约与「SQL 查询次数不随页大小/总量线性增长」的优化目标。**不使用墙钟耗时阈值**（CI 易抖动），改用监控端口的 Prometheus `sql_access` 计数器差值统计真实服务端 SQL 条数。`sql_access` 标签中的 SQL 模板经 `SQLRecord.format()` 归一（`IN(...)` 归一为 `IN(intercept)`），按 `FROM <table>` + 是否含 `count(*)` / `in(` 分类汇总，避免对占位符个数做脆弱匹配。
+
+为消除后台任务与全局 client 干扰，本用例所在独立测试函数 `TestAPIKeyListPerformanceCounts` 通过 `testutil.StartServerWithMonitorAuto("")` 自建带监控端口的独立实例（支持 SQLite 与 `AIAPI_MYSQL_DSN` 下的 MySQL），并使用指向 `smPerf.ServerURL` 的独立 `testutil.Client`；测试结束 `Shutdown` 自动销毁临时库/实例（若 `StartServerWithMonitorAuto` 修改了全局 client URL，在 `t.Cleanup` 中恢复为原 `sm.ServerURL`）。
+
+##### 前提数据准备
+
+1. 在独立实例上创建 1 个 Entity-Type 与 1 个 Entity（本实例库独占，无需担心其他 fixture）。
+2. 创建 **25 个**全部带齐 4 类关联的 API-Key：挂载该 Entity，`quota_plan` 为非无限配额（`unlimited=false, quota=10000, unit="total_token"`），`rate_limit_policy.enabled=true` 且含一条 TPM 规则，`route_rules.enabled=true` 且含一条路由规则。先预热 1 次列表请求排除连接池冷启动。
+
+##### 执行步骤
+
+1. 抓取 `http://<MonitorURL>/monitor/metrics` 文本，统计基线：非 count 的 `api_keys` SELECT 条数、`api_keys` 的 `count(*)` 条数、4 张关联表含 `in(` 的 SELECT 条数。
+2. 连续发送 K=5 次 `GET /open-api/v1/api-keys?entity_id=<entID>&page=1&page_size=20`，再次抓取并计算增量。
+3. 对 `page_size=1` 重复步骤 1~2。
+
+##### 请求参数
+
+`{"entity_id":"<entID>","page":"1","page_size":"20"}` 与 `{"entity_id":"<entID>","page":"1","page_size":"1"}`（各 5 次）。
+
+##### 预期返回结果
+
+- 每次请求均 200；两组（`page_size=20` 与 `page_size=1`）窗口内 SQL 增量全部精确等于 **K=5**：
+  - `api_keys` 非 count 列表 SELECT 增量 = **5**（每次请求 1 条分页查询，而非旧实现的 2 条全量重查）；
+  - `api_keys` 的 `count(*)` 增量 = **5**（每次请求 1 条 `COUNT(*)`，由已接入 `SQLRecord` 的 `TAPIKeyCount` 上报）；
+  - `quota_plans` / `rate_limit_policies` / `route_rules` / `entities` 含 `in(` 的批量 SELECT 增量各 = **5**（每次请求每表恰好 1 次批量 `IN` 查询，且页大小从 1 变 20 时增量完全不变）。
+
+---
+
+#### 7.4.14 AK-2-013：列表 Redis 命令数增量与页大小无关（性能回归锁，issue #337）
+
+##### 设计思路
+
+用嵌入式 `miniredis` 的 `CommandCount()`（累计处理命令总数）测量真实列表请求触发的 Redis 命令数增量，验证余额只走按 `unit` 分组的批量 `MGET`，不再逐 key 发 `GET`。与 SQL 用例共用同一个独立实例和 25 个同单位（`total_token`）有限配额 key，使每次请求只产生 1 个 unit 分组的 1 次 MGET。不使用耗时阈值。
+
+##### 前提数据准备
+
+复用 `AK-2-012` 在独立实例中创建的 25 个非无限配额、同为 `total_token` 单位的 API-Key（先各做一次 `page_size=1` 与 `page_size=20` 预热请求）。
+
+##### 执行步骤
+
+1. 读取 `before20 = smPerf.Redis.CommandCount()`，连续发送 5 次 `page_size=20` 列表请求，读取 `after20`，计算 `delta20 = after20 - before20`。
+2. 同样测量 5 次 `page_size=1` 列表请求的 Redis 命令增量 `delta1`。
+
+##### 请求参数
+
+`{"entity_id":"<entID>","page":"1","page_size":"20"}` 与 `page_size=1`（各 5 次）。
+
+##### 预期返回结果
+
+- 每次请求均 200；`delta20` 与 `delta1` 均为 **5**（每次请求 1 条 MGET 批量命令，旧实现仅 `newResponse` 每次请求就会多发最多 20 次单 key GET），且 `delta20 == delta1`（Redis 访问次数与页大小无关）。
 
 ---
 

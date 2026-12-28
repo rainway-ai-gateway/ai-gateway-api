@@ -57,6 +57,10 @@ func (f *fakeAPIKeyStoragerForRateLimit) FetchAPIKeyList(ctx context.Context, fi
 	return nil, nil
 }
 
+func (f *fakeAPIKeyStoragerForRateLimit) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeAPIKeyStoragerForRateLimit) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {
 	return 0, nil
 }

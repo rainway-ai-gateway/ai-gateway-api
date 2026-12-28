@@ -20,6 +20,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib"
 	"github.com/rainway-ai-gateway/ai-gateway-api/model/quota"
@@ -135,4 +136,11 @@ func TestInitLastResetAtAtCreate(t *testing.T) {
 		initLastResetAtAtCreate(data)
 		assert.Equal(t, existing, *data.LastResetAt)
 	})
+}
+
+func TestQuotaPlanFilterToParam_IDs(t *testing.T) {
+	param := quotaPlanFilterToParam(&quota.QuotaPlanFilter{IDs: []int64{1, 2, 3}})
+	require.NotNil(t, param)
+	assert.Equal(t, []int64{1, 2, 3}, param.IDs)
+	assert.Nil(t, param.ID)
 }

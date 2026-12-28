@@ -794,11 +794,32 @@ func (a *entityStoragerAdapter) FetchEntity(ctx context.Context, filter *shared.
 	if entity == nil {
 		return nil, nil
 	}
+	return toSharedEntitySummary(entity), nil
+}
+
+func (a *entityStoragerAdapter) FetchEntitiesByIDs(ctx context.Context, ids []string) (map[string]*shared.EntitySummary, error) {
+	rst := make(map[string]*shared.EntitySummary, len(ids))
+	if len(ids) == 0 || a.entityStorager == nil {
+		return rst, nil
+	}
+	list, err := a.entityStorager.FetchEntityList(ctx, &EntityFilter{EntityIDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range list {
+		if item != nil && item.EntityID != nil {
+			rst[*item.EntityID] = toSharedEntitySummary(item)
+		}
+	}
+	return rst, nil
+}
+
+func toSharedEntitySummary(entity *EntityParam) *shared.EntitySummary {
 	return &shared.EntitySummary{
 		ID:   entity.EntityID,
 		Name: entity.Name,
 		Type: entity.Type,
-	}, nil
+	}
 }
 
 func entityParamIdentifiers(param *EntityParam) (entityID, entityName, parentID string) {

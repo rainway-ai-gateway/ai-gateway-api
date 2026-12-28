@@ -48,6 +48,10 @@ func (f *fakeAPIKeyStoragerForRule) FetchAPIKeyList(ctx context.Context, filter 
 	}, nil
 }
 
+func (f *fakeAPIKeyStoragerForRule) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeAPIKeyStoragerForRule) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {
 	return 0, nil
 }

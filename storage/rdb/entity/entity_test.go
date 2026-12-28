@@ -255,3 +255,30 @@ func TestEntityDescription_RoundTrip(t *testing.T) {
 	assert.Equal(t, int64(1), affected)
 	assert.Equal(t, "", *fetchOne(t, storager, id2).Description)
 }
+
+func TestFetchEntityList_ByEntityIDs(t *testing.T) {
+	storager := setupTestStorager(t)
+	ctx := context.Background()
+
+	for _, item := range [][2]string{{"e1", "name-1"}, {"e2", "name-2"}, {"e3", "name-3"}} {
+		typ := "tenant"
+		_, err := storager.CreateEntity(ctx, &entity.EntityParam{
+			EntityID: lib.PString(item[0]),
+			Name:     lib.PString(item[1]),
+			Type:     &typ,
+		})
+		require.NoError(t, err)
+	}
+
+	param := entityFilterToParam(&entity.EntityFilter{EntityIDs: []string{"e1", "e3"}})
+	require.NotNil(t, param)
+	assert.Equal(t, []string{"e1", "e3"}, param.EntityIDs)
+	assert.Nil(t, param.EntityID)
+	assert.Nil(t, param.Limit)
+
+	got, err := storager.FetchEntityList(ctx, &entity.EntityFilter{EntityIDs: []string{"e1", "e3", "missing"}})
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	ids := []string{*got[0].EntityID, *got[1].EntityID}
+	assert.ElementsMatch(t, []string{"e1", "e3"}, ids)
+}

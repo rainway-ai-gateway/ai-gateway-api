@@ -83,6 +83,23 @@ func (f *fakeDeleteAPIKeyStorager) FetchAPIKeyList(ctx context.Context, filter *
 	return f.keys, nil
 }
 
+func (f *fakeDeleteAPIKeyStorager) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	var count int64
+	for _, k := range f.keys {
+		if k == nil {
+			continue
+		}
+		if filter != nil && filter.EntityID != nil {
+			if k.EntityID != nil && *k.EntityID == *filter.EntityID {
+				count++
+			}
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
 func (f *fakeDeleteAPIKeyStorager) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {
 	return 0, nil
 }
