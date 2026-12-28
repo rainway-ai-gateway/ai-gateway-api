@@ -289,6 +289,7 @@ type ExportRateLimitPolicyConfig struct {
 ```go
 type AiRouteDataExport struct {
     Version string `json:"Version"`
+    TargetAffinity *TargetAffinityExport `json:"TargetAffinity"`
     RouteRules map[string]*RouteTableExport `json:"RouteRules"`
     ApikeyRouteTableBindings map[string][]string `json:"ApikeyRouteTableBindings"`
 }
@@ -296,10 +297,13 @@ type AiRouteDataExport struct {
 
 生成流程：
 
-1. 查询所有 `api_keys` 和 `entities`；
-2. 查询 Global 路由规则；
-3. 对每个 API-Key，依次检查其 API-Key 级、**Entity 层级向上（沿 `parent_id` 遍历）**、Global 级路由规则；
-4. 若规则启用，则生成对应 `RouteTable` 并建立绑定关系。
+1. 查询所有 `api_keys` 和 `entities`（各 1 条全量 SELECT，无分页），并用 `entities` 构建 `entityMap`；
+2. 通过 `FetchRouteRules(ctx, global, global)` 查询 Global 路由规则（1 条 SELECT，走 `uk_type_owner` 索引）；
+3. 通过 `FetchAllRouteRules(ctx)` **一次性批量预加载全部 `route_rules`**（1 条 SELECT），构建 `routeRulesByID map[int64]*shared.RouteRulesParam`（跳过 `nil` 或 `ID == nil` 元素）；后续不再调用 `FetchRouteRulesByID` 逐条查询；
+4. 对每个 API-Key（`Key == nil` 跳过），在内存中依次检查其 API-Key 级（`routeRulesByID[*RouteRulesID]`）、**Entity 层级向上（沿 `parent_id` 遍历 `entityMap`，每层同样查 `routeRulesByID`）**、Global 级路由规则；`RouteRulesID` 为 `nil` 或 map 未命中（悬空 `route_rules_id`）时静默跳过该级；
+5. 若规则非 `nil` 且 `Enabled != nil && *Enabled`（Entity 级另要求 `entity.Name != nil`），则生成对应 `RouteTable` 并按 Key → 直接 Entity → 祖先 Entity → `global_default` 的顺序建立绑定；最后通过 `targetAffinityManager.Get(ctx)` 读取一次亲和配置（空表返回默认值，`TargetAffinity` 恒导出）并入导出结构。
+
+> 事务与 SQL 计数：以上读取全部作为 generator 在 `VersionControlManager.ExportConfig` 的同一事务内执行（共用事务 `ctx` 与同一 RR 快照）。配置未变更轮询的固定查询为 **6 条 SELECT**（`api_keys`、`entities`、Global `route_rules`、全量 `route_rules` 预加载、`target_affinity_config`、`config_versions` 最新版本行），与 API-Key 数量、Entity 层级深度及规则引用重复次数解耦；仅当导出内容 MD5 签名变化时才额外插入 1 条 `config_versions`（issue #338 批量预加载消除 N+1，见 `design-docs/modifications/2026-12-28-issue-338-ai-route-export-n-plus-1/`）。
 
 > AI 路由条件表达式的构造详见《AI 路由规则与条件表达式.md》（待补充）。
 
@@ -451,8 +455,8 @@ Authorization: Token <token>
 
 ## 8. 性能优化
 
-1. **批量预加载 + 内存回溯**：`mod-api-key` 导出已实现一次性全量加载 `api_keys`、`entities`、`quota_plans`、`entity_types`，并在内存中沿 `parent_id` 回溯 Entity 层级，避免 N+1 查询。
-2. **缓存热点配置**：`rate-limit-policy`、`ai-route` 每次导出仍全量读取所有 API-Key / Entity，数据量大时建议参考 `mod-api-key` 进行批量预加载或加缓存。
+1. **批量预加载 + 内存回溯**：`mod-api-key` 导出已实现一次性全量加载 `api_keys`、`entities`、`quota_plans`、`entity_types`，并在内存中沿 `parent_id` 回溯 Entity 层级，避免 N+1 查询；`ai-route` 导出也已通过一次 `FetchAllRouteRules` 预加载全部路由规则并在 Key/Entity 循环内做内存 map 查找（issue #338），消除了 Key 与 Entity 祖先链上的 `route_rules` N+1 点查。
+2. **全量列表读取与缓存边界**：`ai-route` 为生成全量 API-Key 绑定，每次导出仍需各 1 条全量 SELECT 读取 `api_keys`、`entities`（未变更轮询合计固定 6 条 SELECT，单事务完成）；`rate-limit-policy` 等 Topic 也按全量策略生成。若未来这些基础表规模或单行数据量增长到影响远端机房时延，再优先评估响应压缩、分片或具备跨 pod 失效一致性的缓存（进程内 TTL 缓存需权衡多 pod 不一致与配置延迟生效风险）。
 3. **异步签名计算**：复杂配置的 MD5 计算可异步化，避免阻塞请求。
 4. **按产品线分片**：当前所有配置按默认产品 `AI_product` 聚合，若未来多产品线并行，可按产品线拆分 Topic。
 5. **压缩传输**：InnerAPI 返回的 JSON 较大时，可启用 Gzip 压缩。

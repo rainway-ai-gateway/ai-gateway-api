@@ -153,6 +153,17 @@ func (e *AIRouteExporter) AIRouteGenerator(ctx context.Context) (*iversion_contr
 		return nil, fmt.Errorf("fetch global route rules error: %s", err.Error())
 	}
 
+	allRouteRules, err := e.routeRulesStorager.FetchAllRouteRules(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetch all route rules error: %s", err.Error())
+	}
+	routeRulesByID := make(map[int64]*shared.RouteRulesParam, len(allRouteRules))
+	for _, rr := range allRouteRules {
+		if rr != nil && rr.ID != nil {
+			routeRulesByID[*rr.ID] = rr
+		}
+	}
+
 	routeRules := make(map[string]*RouteTableExport)
 	bindings := make(map[string][]string)
 
@@ -165,10 +176,7 @@ func (e *AIRouteExporter) AIRouteGenerator(ctx context.Context) (*iversion_contr
 
 		// API-Key level route table
 		if apiKey.RouteRulesID != nil {
-			routeRulesParam, err := e.routeRulesStorager.FetchRouteRulesByID(ctx, *apiKey.RouteRulesID)
-			if err != nil {
-				return nil, err
-			}
+			routeRulesParam := routeRulesByID[*apiKey.RouteRulesID]
 			if routeRulesParam != nil && routeRulesParam.Enabled != nil && *routeRulesParam.Enabled {
 				tableKey := fmt.Sprintf("apikey_%s", *apiKey.Key)
 				routeRules[tableKey] = convertToRouteTableExport(shared.RouteRulesTypeAPIKey, *apiKey.Key, routeRulesParam.Rules)
@@ -184,10 +192,7 @@ func (e *AIRouteExporter) AIRouteGenerator(ctx context.Context) (*iversion_contr
 				break
 			}
 			if entity.RouteRulesID != nil {
-				routeRulesParam, err := e.routeRulesStorager.FetchRouteRulesByID(ctx, *entity.RouteRulesID)
-				if err != nil {
-					return nil, err
-				}
+				routeRulesParam := routeRulesByID[*entity.RouteRulesID]
 				if routeRulesParam != nil && routeRulesParam.Enabled != nil && *routeRulesParam.Enabled && entity.Name != nil {
 					tableKey := fmt.Sprintf("entity_%s", *entity.Name)
 					routeRules[tableKey] = convertToRouteTableExport(shared.RouteRulesTypeEntity, *entity.Name, routeRulesParam.Rules)
