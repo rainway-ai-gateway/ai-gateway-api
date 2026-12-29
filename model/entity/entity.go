@@ -59,6 +59,7 @@ type EntityStorager interface {
 	CreateEntity(ctx context.Context, param *EntityParam) (int64, error)
 	FetchEntity(ctx context.Context, filter *EntityFilter) (*EntityParam, error)
 	FetchEntityList(ctx context.Context, filter *EntityFilter) ([]*EntityParam, error)
+	CountEntityList(ctx context.Context, filter *EntityFilter) (int64, error)
 	UpdateEntity(ctx context.Context, filter *EntityFilter, param *EntityParam) (int64, error)
 	DeleteEntity(ctx context.Context, filter *EntityFilter) error
 }

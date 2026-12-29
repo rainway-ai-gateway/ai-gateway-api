@@ -79,6 +79,10 @@ func (f *fakeEntityStoragerForAIRoute) FetchEntityList(ctx context.Context, filt
 	return nil, nil
 }
 
+func (f *fakeEntityStoragerForAIRoute) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeEntityStoragerForAIRoute) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {
 	return 0, nil
 }

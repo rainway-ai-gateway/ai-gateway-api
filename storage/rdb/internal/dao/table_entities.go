@@ -19,6 +19,7 @@ import (
 
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib"
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib/xerror"
+	"github.com/rainway-ai-gateway/ai-gateway-api/stateful"
 	"github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/internal/dao/internal"
 )
 
@@ -85,6 +86,56 @@ type TEntityParam struct {
 
 	OrderBy *string `db:"_orderby"`
 	Limit   []uint  `db:"_limit"`
+}
+
+// TEntityCount returns the number of rows matched by where, ignoring Limit and OrderBy.
+func TEntityCount(dbCtx lib.DBContexter, where *TEntityParam) (int64, error) {
+	var whereParam TEntityParam
+	if where != nil {
+		whereParam = *where
+	}
+	whereParam.Limit = nil
+	whereParam.OrderBy = nil
+	if len(whereParam.EntityIDs) == 0 {
+		whereParam.EntityIDs = nil
+	}
+	whereMap := internal.Struct2Where(&whereParam)
+	if len(whereMap) == 0 {
+		whereMap = nil
+	}
+
+	build := internal.NewSelectBuilder(tEntityTableName, whereMap, []string{"count(*)"})
+	sql, args, err := build.Compile()
+	if err != nil {
+		return 0, xerror.WrapDaoError(err)
+	}
+
+	now := time.Now()
+	rows, err := dbCtx.Execer().QueryContext(dbCtx, sql, args...)
+	record := &stateful.SQLRecord{
+		SQL:  sql,
+		Args: args,
+		Err:  err,
+		Cost: time.Since(now),
+	}
+	defer record.Print(dbCtx)
+	if err != nil {
+		return 0, xerror.WrapDaoError(err)
+	}
+	defer rows.Close()
+
+	var count int64
+	if rows.Next() {
+		if err := rows.Scan(&count); err != nil {
+			record.Err = err
+			return 0, xerror.WrapDaoError(err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		record.Err = err
+		return 0, xerror.WrapDaoError(err)
+	}
+	return count, nil
 }
 
 // TEntityCreate One/Multiple

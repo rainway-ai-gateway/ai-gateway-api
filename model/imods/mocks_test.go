@@ -264,6 +264,14 @@ func (s *fakeEntityStorager) FetchEntityList(ctx context.Context, filter *entity
 	return nil, nil
 }
 
+func (s *fakeEntityStorager) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	if s.listFn != nil {
+		list, err := s.listFn(ctx, filter)
+		return int64(len(list)), err
+	}
+	return 0, nil
+}
+
 func (s *fakeEntityStorager) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {
 	s.mu.Lock()
 	s.updated = append(s.updated, updateEntityCall{filter: filter, param: param})

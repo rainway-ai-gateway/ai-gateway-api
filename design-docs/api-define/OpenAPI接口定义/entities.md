@@ -16,7 +16,11 @@
     "pass_when_no_enough_quota": false,
     "quota": 100000000,
     "unit": "total_token",
-    "reset_period": "monthly"
+    "reset_period": "monthly",
+    "balance": {
+      "used": 0,
+      "remaining": 100000000
+    }
   },
   "rate_limit_policy": {
     "enabled": false,
@@ -163,11 +167,11 @@
 6. 若传入 `rate_limit_policy`，创建RateLimitPolicy
 7. 若传入 `route_rules`，创建路由规则配置
 8. 写入entity
-9. 返回结果，含完整的嵌套结构（不含balance）
+9. 返回结果，含完整的嵌套结构（`quota_plan` 中包含实时 `balance`）
 
 **返回数据（Data内容）**
 
-字段同4.1数据模型，包含系统生成的id、create_time、update_time（不含balance）。
+字段同 2.1 数据模型，包含系统生成的 `id`、`create_time`、`update_time`；`quota_plan` 中包含实时读取的 `balance`（`used`/`remaining`；创建时未传入 `quota_plan` 使用默认无限配额时，`balance` 返回无限配额 sentinel 值 `used=0, remaining=100000000`）。
 
 **成功返回示例**
 
@@ -188,7 +192,11 @@
             "pass_when_no_enough_quota": false,
             "quota": 100000000,
             "unit": "total_token",
-            "reset_period": "monthly"
+            "reset_period": "monthly",
+            "balance": {
+                "used": 0,
+                "remaining": 100000000
+            }
         },
         "rate_limit_policy": {
             "enabled": true,
@@ -252,11 +260,13 @@
 
 | 参数名 | 类型 | 参数含义 | 补充描述 |
 | - | - | - | - |
-| list | []object | Entity列表 | 包含完整Entity字段 |
+| list | []object | Entity列表 | 包含完整Entity字段及关联 `quota_plan`/`rate_limit_policy`/`route_rules`（批量加载）；空集合返回 `[]` |
 | pagination | object | 分页信息 | - |
 | pagination.page | int | 当前页码 | 无参模式固定为 1 |
 | pagination.page_size | int | 每页条数 | 无参模式为 `total`（表示本次已返回全量，空集合为 0）；分页模式为生效页大小 |
-| pagination.total | int | 总条数 | 满足本次查询过滤条件的总条数（与分页无关） |
+| pagination.total | int | 总条数 | 满足本次查询过滤条件的总条数（与分页无关，服务端通过 `COUNT(*)` 统计） |
+
+> **说明**：列表查询的过滤条件（`id`/`name`/`type`/`parent_id`/`quota_plan_id`/`route_rules_id`，其中 `name` 为精确匹配）在服务端作用于全表后再分页；无 `page`/`page_size` 参数时仍按上表约定返回全部匹配记录。服务端默认按内部主键稳定排序返回。
 
 **list 对象字段说明**
 
@@ -269,7 +279,7 @@
 | parent_id | string | 父Entity ID | - |
 | allow_models | []string | 允许访问的模型白名单 | - |
 | block_models | []string | 禁止访问的模型黑名单 | - |
-| quota_plan | object | 配额计划 | 不含balance字段 |
+| quota_plan | object | 配额计划 | 类型为 [QuotaPlan](./00-common.md#公共参数类型)，包含 `balance` 字段（含 `used` 和 `remaining`，由服务端按 `unit` 分组批量实时读取 Redis 余额填充；无限配额返回 sentinel `used=0, remaining=100000000`） |
 | rate_limit_policy | object | 限流策略 | - |
 | route_rules | object | 路由规则 | 类型为 [RouteRules](./00-common.md#公共参数类型) |
 | create_time | int64 | 创建时间 | Unix时间戳（秒） |
@@ -296,7 +306,11 @@
                     "pass_when_no_enough_quota": false,
                     "quota": 100000000,
                     "unit": "total_token",
-                    "reset_period": "monthly"
+                    "reset_period": "monthly",
+                    "balance": {
+                        "used": 0,
+                        "remaining": 100000000
+                    }
                 },
                 "rate_limit_policy": {
                     "enabled": true,
@@ -334,7 +348,11 @@
                 "allow_models": ["*"],
                 "block_models": [],
                 "quota_plan": {
-                    "unlimited": true
+                    "unlimited": true,
+                    "balance": {
+                        "used": 0,
+                        "remaining": 100000000
+                    }
                 },
                 "rate_limit_policy": {
                     "enabled": false
@@ -377,7 +395,7 @@
 
 **返回数据（Data内容）**
 
-字段同4.1数据模型，但`quota_plan`中的`balance`字段不返回（仅调用独立quota-plan查询接口时返回）。
+字段同 2.1 数据模型，`quota_plan` 中包含实时 `balance` 字段（`used`/`remaining`，服务端读取 Redis 实时余额填充；无限配额返回 sentinel `used=0, remaining=100000000`）。
 
 ---
 
@@ -431,7 +449,7 @@
 
 **返回数据（Data内容）**
 
-同4.1数据模型（不含balance）。
+字段同 2.1 数据模型，`quota_plan` 中包含实时 `balance` 字段（`used`/`remaining`）。
 
 ---
 
@@ -487,7 +505,7 @@
 
 **返回数据（Data内容）**
 
-同4.1数据模型（不含balance）。
+字段同 2.1 数据模型，`quota_plan` 中包含实时 `balance` 字段（`used`/`remaining`）。
 
 ---
 

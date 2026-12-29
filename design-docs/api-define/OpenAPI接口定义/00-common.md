@@ -230,7 +230,7 @@
 }
 ```
 
-## 8. 配额计划（QuotaPlan，不含 balance）
+## 8. 配额计划（QuotaPlan）
 
 配额计划配置。作为输入时无需传入 `balance`，`balance` 为系统返回的只读余额状态。
 

@@ -126,6 +126,10 @@ func (f *fakeEntityStoragerForRule) FetchEntityList(ctx context.Context, filter 
 	return nil, nil
 }
 
+func (f *fakeEntityStoragerForRule) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeEntityStoragerForRule) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {
 	return 0, nil
 }

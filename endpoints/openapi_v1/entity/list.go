@@ -51,6 +51,11 @@ func EntityListAction(req *http.Request) (interface{}, error) {
 	if paginated {
 		filter.Page = &page
 		filter.PageSize = &pageSize
+	} else {
+		// Empty ?page=/page_size= bind to non-nil 0 pointers; contract treats them as
+		// omitted, so clear them to avoid DAO LIMIT 0,0 returning an empty page.
+		filter.Page = nil
+		filter.PageSize = nil
 	}
 
 	if filter.Type != nil && *filter.Type == "" {
@@ -68,16 +73,13 @@ func EntityListAction(req *http.Request) (interface{}, error) {
 
 	total := len(list)
 	if paginated {
-		// total counts the whole filtered collection; reuse the same filters so it
-		// never drifts from list (issue #303).
-		countFilter := *filter
-		countFilter.Page = nil
-		countFilter.PageSize = nil
-		allList, err := container.EntityManager.FetchEntityList(req.Context(), &countFilter)
+		// total counts the whole filtered collection via COUNT(*) without
+		// loading or populating unpaginated rows.
+		total64, err := container.EntityManager.CountEntityList(req.Context(), filter)
 		if err != nil {
 			return nil, err
 		}
-		total = len(allList)
+		total = int(total64)
 	} else if total > 0 {
 		pageSize = total // page_size=total，与 /providers 一致；空集合保持 0
 	}

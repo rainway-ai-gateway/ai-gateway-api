@@ -74,11 +74,11 @@ func EntityCreateAction(req *http.Request) (interface{}, error) {
 		}
 	}
 
-	existingEntities, err := container.EntityManager.FetchEntityList(req.Context(), &entity.EntityFilter{Type: param.Type, Name: param.Name})
+	existingCount, err := container.EntityManager.CountEntityList(req.Context(), &entity.EntityFilter{Type: param.Type, Name: param.Name})
 	if err != nil {
 		return nil, err
 	}
-	if len(existingEntities) > 0 {
+	if existingCount > 0 {
 		return nil, xerror.WrapDuplicateData("entity")
 	}
 

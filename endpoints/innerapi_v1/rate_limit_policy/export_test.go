@@ -99,6 +99,10 @@ func (f *fakeEntityStoragerForRateLimit) FetchEntityList(ctx context.Context, fi
 	return nil, nil
 }
 
+func (f *fakeEntityStoragerForRateLimit) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeEntityStoragerForRateLimit) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {
 	return 0, nil
 }

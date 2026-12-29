@@ -59,6 +59,23 @@ func TestEntity_List(t *testing.T) {
 		}
 		testutil.AssertSuccess(t, resp)
 		testutil.AssertPagination(t, resp, 1, 10, 2)
+		// entities.md §2.2 contract: list elements carry quota_plan.balance.
+		list, err := testutil.GetDataListField(resp, "list")
+		if err != nil {
+			t.Fatalf("parse list: %v", err)
+		}
+		for _, item := range list {
+			m := item.(map[string]interface{})
+			qp, ok := m["quota_plan"].(map[string]interface{})
+			if !assert.True(t, ok, "quota_plan object must be present in list") {
+				continue
+			}
+			bal, ok := qp["balance"].(map[string]interface{})
+			if assert.True(t, ok, "quota_plan.balance must be an object") {
+				assert.Contains(t, bal, "used")
+				assert.Contains(t, bal, "remaining")
+			}
+		}
 	})
 
 	t.Run("E-2-002 按 type 过滤", func(t *testing.T) {

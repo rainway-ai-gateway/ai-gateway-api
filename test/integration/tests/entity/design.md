@@ -2,7 +2,9 @@
 
 ## 1. 模块概述
 
-Entity 模块用于管理组织架构实体（部门、团队、项目、个人等），支持层级关系、模型黑白名单、配额计划、限流策略、路由规则。v0.3.0 列表接口明确为分页结构 `{list, pagination}`，详情/创建/更新返回不含 `balance`。配额计划 `unit` 支持 `total_token` 与 `RMB`，金额型配额使用 `DECIMAL(18,8)` 存储，余额从 Redis 实时读取，精度为 1e8。
+Entity 模块用于管理组织架构实体（部门、团队、项目、个人等），支持层级关系、模型黑白名单、配额计划、限流策略、路由规则。v0.3.0 列表接口明确为分页结构 `{list, pagination}`；创建、列表、详情、PUT、PATCH 返回中 `quota_plan` 均包含实时 `balance`（`used`/`remaining`，无限配额返回 sentinel `used=0, remaining=100000000`；此前文档写「不含 balance」属滞后描述，已随 `entities.md` 对齐更正）。配额计划 `unit` 支持 `total_token` 与 `RMB`，金额型配额使用 `DECIMAL(18,8)` 存储，余额从 Redis 实时读取，精度为 1e8。
+
+分页与性能契约（#303 后续修订及 2026-12-29 Entity 列表性能优化）：`GET /entities` **未传 `page`/`page_size`（含空串）时返回全部匹配记录**（`page=1, page_size=total`），显式传分页参数时按 `ResolvePagination` clamp（非法值不返回 422）。前端 `EntityList` 无参拉全量本地分页/搜索/排序，本次不改前端与任何 Query 参数；显式分页的 `total` 服务端改由 `CountEntityList`（`SELECT count(*)`）计算，列表关联对象（`quota_plan`/`rate_limit_policy`/`route_rules`）由 Model 层批量 `IN` 预加载，列表默认按主键 `id ASC` 稳定排序。删除 Entity 的子节点检查、删除 Entity-Type 的类型引用检查、创建 Entity 的同名检查均改为 `CountEntityList`，外部 409/重复冲突行为不变。
 
 Entity ID 生成机制（issue #132）：未显式指定 `id` 时，系统从数据库序列表 `entity_id_seq` 原子分配序号，生成 `entity-{seq}` 形式的 ID。序号单调递增、分配即消耗，删除 Entity 后不回退，保证旧 ID 永不复用（避免 ABA 身份混淆）；显式传入 `id` 时保留唯一性查重，`uk_entity_id` 唯一索引作为最终一致性防线。
 
@@ -11,7 +13,7 @@ Entity ID 生成机制（issue #132）：未显式指定 `id` 时，系统从数
 | 编号 | 接口名称 | 方法 | 路径 | 说明 |
 |------|----------|------|------|------|
 | E-1 | 创建 Entity | POST | `/open-api/v1/entities` | - |
-| E-2 | 查询 Entity 列表 | GET | `/open-api/v1/entities` | 分页 |
+| E-2 | 查询 Entity 列表 | GET | `/open-api/v1/entities` | 无参全量或显式分页，quota_plan 含 balance |
 | E-3 | 查询单个 Entity | GET | `/open-api/v1/entities/{id}` | - |
 | E-4 | 全量更新 Entity | PUT | `/open-api/v1/entities/{id}` | type 不可改 |
 | E-5 | 部分更新 Entity | PATCH | `/open-api/v1/entities/{id}` | - |
@@ -25,15 +27,17 @@ Entity ID 生成机制（issue #132）：未显式指定 `id` 时，系统从数
 | 接口 | 测试用例数 |
 |------|-----------|
 | 创建 Entity | 30 |
-| 查询 Entity 列表 | 3 |
+| 查询 Entity 列表 | 12 |
 | 查询单个 Entity | 2 |
 | 全量更新 Entity | 6 |
 | 部分更新 Entity | 4 |
-| 删除 Entity | 4 |
+| 删除 Entity | 5 |
 | 查询配额计划 | 2 |
 | 重置配额余额 | 3 |
 | 更新配额计划（余额差异化调整） | 6 |
-| **合计** | **58** |
+| **合计** | **68** |
+
+> 统计口径说明：查询列表行与 §7.3 总览一致（含补登代码中已有但原 design.md 漏登的 `E-2-004`~`E-2-008` 共 5 例，以及本次新增 `E-2-009`~`E-2-012` 共 4 例）；删除行补登本次新增 `E-6-005`；其余接口行沿用原文档统计未重算（合计按列表 +9、删除 +1 同步由 58 调整为 68）。
 
 ## 4. 认证方式
 
@@ -47,7 +51,8 @@ entity/
 ├── create/
 │   └── create_test.go
 ├── list/
-│   └── list_test.go
+│   ├── list_test.go
+│   └── perf_count_test.go          # E-2-012 SQL 常数级性能锁（独立实例 sql_access 指标）
 ├── detail/
 │   └── detail_test.go
 ├── full_update/
@@ -717,7 +722,7 @@ entity/
 | 接口名称 | 查询 Entity 列表 |
 | 方法 | GET |
 | 路径 | `/open-api/v1/entities` |
-| 说明 | 分页查询 Entity 列表 |
+| 说明 | 无参返回全部匹配记录或显式分页查询 Entity 列表，quota_plan 含 balance |
 
 ### 7.2 接口参数说明
 
@@ -727,24 +732,26 @@ entity/
 
 | 参数名 | 类型 | 必填 | 说明 |
 |--------|------|------|------|
-| page | int | N | 页码，默认 1 |
-| page_size | int | N | 每页条数，默认 20，最大 100 |
-| id | string | N | 按 Entity ID 过滤 |
-| name | string | N | 按 Entity 名称过滤 |
-| type | string | N | 按类型过滤 |
-| parent_id | string | N | 按父 Entity 过滤 |
+| page | int | N | 未传分页参数时返回全部匹配记录；显式分页时默认 1，`<=0` 按 1 clamp（不 422） |
+| page_size | int | N | 未传分页参数时为 `total`（空集 0）；显式分页时默认 20，`<1` 按 20，`>100` 按 100 clamp（不 422） |
+| id | string | N | 按 Entity ID 过滤（`entity_id` 精确） |
+| name | string | N | 按 Entity 名称**精确**过滤（`name = ?`，非子串模糊） |
+| type | string | N | 按类型过滤（空串忽略） |
+| parent_id | string | N | 按父 Entity 过滤（空串忽略） |
 | quota_plan_id | int64 | N | 按配额计划 ID 过滤 |
 | route_rules_id | int64 | N | 按路由规则 ID 过滤 |
+
+> 分页判定依据原始 query 值：仅当 `page` 与 `page_size` 原始值均为空串（含未传）时才走无参全量；任一个非空即进入显式分页。
 
 #### 7.2.2 返回数据字段
 
 | 参数名 | 类型 | 说明 |
 |--------|------|------|
-| list | []Entity | Entity 列表 |
+| list | []Entity | Entity 列表（关联对象批量加载，空集合为 `[]` 非 null） |
 | pagination | object | 分页信息 |
-| pagination.page | int | 当前页码 |
-| pagination.page_size | int | 每页条数 |
-| pagination.total | int | 总条数 |
+| pagination.page | int | 当前页码（无参固定 1） |
+| pagination.page_size | int | 每页条数（无参为 `total`，空集 0） |
+| pagination.total | int | 满足本次过滤条件的总条数（显式分页由服务端 `COUNT(*)` 统计，与分页无关） |
 
 **list 对象字段说明**
 
@@ -752,22 +759,35 @@ entity/
 |--------|------|------|
 | id | string | Entity 唯一标识 |
 | name | string | Entity 名称 |
+| description | string | Entity 描述 |
 | type | string | Entity 类型 |
 | parent_id | string | 父 Entity ID |
 | allow_models | []string | 允许访问的模型白名单 |
 | block_models | []string | 禁止访问的模型黑名单 |
-| quota_plan | object | 配额计划（不含 balance） |
+| quota_plan | object | 配额计划（包含实时 `balance`：无限配额为 sentinel `used=0, remaining=100000000`） |
 | rate_limit_policy | object | 限流策略 |
+| route_rules | object | 路由规则 |
 | create_time | int64 | 创建时间 |
 | update_time | int64 | 更新时间 |
+
+> 内部字段（`quota_plan_id`、`rate_limit_policy_id`、`route_rules_id`、`inner_id`）在 `EntityParam` 上均为 `json:"-"` 或不输出，不应出现在响应元素 JSON 中。
 
 ### 7.3 测试场景总览
 
 | 编号 | 场景 | 测试类型 | 简要说明 |
 |------|------|---------|---------|
-| E-2-001 | Entity 列表分页 | 正常参数 | 返回 {list, pagination} |
-| E-2-002 | 按 type 过滤 | 正常参数 | 仅返回指定类型 |
+| E-2-001 | Entity 列表分页 | 正常参数 | 返回 {list, pagination}，`quota_plan` 含 `balance` 对象 |
+| E-2-002 | 按 type 过滤 | 正常参数 | 仅返回指定类型（既有无参调用走全量模式） |
 | E-2-003 | 分页参数边界 | 边界值 | page=1&page_size=1 |
+| E-2-004 | 无分页参数时返回全部匹配记录（补登既有） | 契约回归 | 无参请求 `page=1, page_size=total`，`list` 长度等于 `total` |
+| E-2-005 | 过滤 + 无分页参数返回全部匹配（补登既有） | 契约回归 | 带精确 `name` 过滤且无分页参数时 `total=1` |
+| E-2-006 | 无参模式不受 20 条上限截断（补登既有） | 契约回归 | 超 20 条数据无参全量返回；显式 `page=2&page_size=10` 仍正常分页 |
+| E-2-007 | 显式分页的 clamp 语义保持（补登既有） | 边界值 | `page_size=500`→100，`page=-1`→1，均 200 不返回 422 |
+| E-2-008 | 空集合的分页元数据（补登既有） | 边界值 | 未使用的 `type` 查询 `total=0, page_size=0, len(list)=0` |
+| E-2-009 | 显式分页 `total` 跨页一致与组合过滤（COUNT(*) 口径） | 过滤/分页矩阵 | 独立 type 下跨 3 页 total 恒等且 ID 并集精确；组合 `id`/精确 `name`/`parent_id` 过滤计数准确（性能优化） |
+| E-2-010 | 列表批量预加载字段与实时 balance 及详情一致 | 响应契约一致性 | 有限/无限配额 Entity 列表与详情嵌套对象一致，`quota_plan.balance` 存在且口径正确，无内部外键字段泄漏 |
+| E-2-011 | 无参全量与空串/混合分页参数边界契约 | 分页契约矩阵 | 超 20 条无参全量、`page=&page_size=` 全量、`page=2&page_size=` 触发显式分页默认 20（锁定 OptionalPagination 边界） |
+| E-2-012 | 列表查询 SQL 常数级与无二次全量拉取性能锁 | 性能回归锁 | 独立实例 `sql_access` 指标断言每次显式分页仅 1 分页 SELECT + 1 COUNT(*) + 关联各 ≤1 条 IN、0 单查，无参全量不发 COUNT(*)（无墙钟断言） |
 
 ### 7.4 测试场景详细设计
 
@@ -804,7 +824,7 @@ page=1&page_size=10
 | list | 数组 | IsArray |
 | list[0].id | 非空字符串 | NotEmpty |
 | list[0].quota_plan | 非空对象 | IsObject |
-| list[0].quota_plan.balance | 不存在 | NotExists |
+| list[0].quota_plan.balance | 对象（含 used/remaining） | IsObject |
 | pagination.page | 1 | Equals |
 | pagination.page_size | 10 | Equals |
 | pagination.total | ≥ 1 | Gte |
@@ -880,6 +900,273 @@ page=1&page_size=1
 | pagination.page | 1 | Equals |
 | pagination.page_size | 1 | Equals |
 | pagination.total | ≥ 2 | Gte |
+
+---
+
+#### 7.4.4 E-2-004：无分页参数时返回全部匹配记录（补登既有，2026-11-04 修订）
+
+##### 设计思路
+
+锁定 `/entities` 的「无参返回全部匹配记录」契约（不被 #303 默认 20 条截断），元数据自洽。
+
+##### 前提数据准备
+
+`TestEntity_List` 基线 fixture 已创建 2 个同 `type` 的 Entity。
+
+##### 执行步骤
+
+1. 调用 `GET /open-api/v1/entities` 不带任何 Query 参数。
+
+##### 请求参数
+
+无 Query 参数。
+
+##### 预期返回结果
+
+- **ErrNum=200**；`AssertPagination(t, resp, 1, 2, 2)`（`page=1, page_size=total, total=2`）；`list` 长度等于 `pagination.total` 且等于 `page_size`。
+
+---
+
+#### 7.4.5 E-2-005：过滤 + 无分页参数返回全部匹配（补登既有）
+
+##### 设计思路
+
+验证无参全量与 `name` 精确过滤可同时生效。
+
+##### 前提数据准备
+
+同 `E-2-004`（其中 `ent1` 为已创建的 Entity 全名）。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/entities?name=<ent1>`（不传分页参数）。
+
+##### 请求参数
+
+`{"name":"<ent1>"}`。
+
+##### 预期返回结果
+
+- **ErrNum=200**；`AssertPagination(t, resp, 1, 1, 1)`；`list` 长度为 1（`name` 精确匹配）。
+
+---
+
+#### 7.4.6 E-2-006：无参模式不受 20 条上限截断（补登既有）
+
+##### 设计思路
+
+构造超过 20 条的数据量证明无参全量不截断，同时验证显式分页参数仍正常生效。
+
+##### 前提数据准备
+
+额外创建 25 个 Entity（`t.Cleanup` 逐个清理），加上基线使总量远超 20。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/entities`（无参）。
+2. 请求 `GET /open-api/v1/entities?page=2&page_size=10`。
+
+##### 请求参数
+
+步骤 1 无参；步骤 2 `{"page":"2","page_size":"10"}`。
+
+##### 预期返回结果
+
+- 步骤 1：**ErrNum=200**；`total >= 25`（原文断言 `Gte extra`），`len(list) == total` 且 `page_size == total`（未被 20 截断）。
+- 步骤 2：**ErrNum=200**；`AssertPagination(t, resp, 2, 10, total)`，`list` 长度为 10。
+
+---
+
+#### 7.4.7 E-2-007：显式分页的 clamp 语义保持（补登既有）
+
+##### 设计思路
+
+验证 `/entities` 属于分页 clamp 接口而非 `/api-keys` 式 422 接口，非法分页值按 `ResolvePagination` 收敛。
+
+##### 前提数据准备
+
+同基线 2 条数据。
+
+##### 执行步骤
+
+1. 请求 `page_size=500`（不传 `page`）。
+2. 请求 `page=-1`（不传 `page_size`）。
+
+##### 请求参数
+
+`{"page_size":"500"}`、`{"page":"-1"}`。
+
+##### 预期返回结果
+
+- 两次均 **ErrNum=200**（不返回 422）：
+  - 步骤 1：`page=1, page_size=100`（上限 100）；
+  - 步骤 2：`page=1, page_size=20`（非正 `page` 回落 1，未传 `page_size` 默认 20）。
+
+---
+
+#### 7.4.8 E-2-008：空集合的分页元数据（补登既有）
+
+##### 设计思路
+
+空结果集返回 `list=[]`、`total=0` 且 `page_size=0`（无参模式空集合特殊值）。
+
+##### 前提数据准备
+
+创建一个不包含任何 Entity 的全新 Entity-Type（`emptyType`，`t.Cleanup` 清理）。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/entities?type=<emptyType>`（不传分页参数）。
+
+##### 请求参数
+
+`{"type":"<emptyType>"}`。
+
+##### 预期返回结果
+
+- **ErrNum=200**；`AssertPagination(t, resp, 1, 0, 0)`（`page=1, page_size=0, total=0`），`list` 长度为 0。
+
+---
+
+#### 7.4.9 E-2-009：显式分页 `total` 跨页一致与组合过滤（COUNT(*) 口径，性能优化）
+
+##### 设计思路
+
+`CountEntityList` 取代全量 `FetchEntityList` 后，必须保证「`COUNT(*)` 的 WHERE 条件与分页列表 SELECT 完全一致」（两者共用 storage `entityFilterToParam` 转换）。用 `type=<独立type>` 天然隔离其他 fixture，直接精确断言 `total` 数值而不需要交集计算。集合断言统一用 `ElementsMatch`（skill 家族 11 / 反面模式 #4）；`parent_id` 构造跨 level 类型父子（`create.go` 要求 `parentType.Level < childLevel`）。
+
+##### 前提数据准备
+
+1. 创建独立 Entity-Type `tMain`（level=1）、父类型 `tP`（level=1）、子类型 `tC`（level=2）；`t.Cleanup` 先删全部子/父/实体、再删 3 个类型。
+2. 在 `tMain` 下创建 23 个平级 Entity（`i=0..22`，`name` 用 `testutil.UniqueEntityName()` 生成并记录，带合法字符）。
+3. 用 `tP` 创建父 `P1`、`P2`，用 `tC` 分别在 `P1` 下创建 3 个子（`cP1[0..2]`，传 `parent_id=P1`）、`P2` 下创建 1 个子（传 `parent_id=P2`）。
+
+##### 执行步骤
+
+1. 请求 `type=<tMain>&page_size=10` 的 `page=1/2/3`，收集各页 `id` 与 `total`。
+2. 请求 `type=<tMain>&id=<ids[7]>`（显式分页 `page_size=20`）。
+3. 请求 `type=<tMain>&name=<names[3]>`（精确全名）与 `type=<tMain>&name=<names[3]去掉末尾2字符>`（名称子串）。
+4. 请求 `type=<tC>&parent_id=<P1>&page_size=2` 的 `page=1/2`。
+5. 请求 `type=<tC>&parent_id=<P2>`（无参过滤全量）对比 `P1`/`P2` 子节点隔离性。
+
+##### 请求参数
+
+各步骤的 Query map（通过 `url.QueryEscape` 或直接 ASCII `testutil.UniqueEntityName` 保证无空格转义问题——Entity 名称本身就只允许 ASCII 安全字符）。
+
+##### 预期返回结果
+
+- 全部 **ErrNum=200**，返回顶层均为 `{list, pagination}`。
+- 步骤 1：3 页 `total` 均恒为 **23**，`len(list)` 依次 **10、10、3**，三页 23 个 ID 两两不重复且与 23 个创建 ID `ElementsMatch` 精确相等。
+- 步骤 2：`total=1, len(list)=1`，元素 `id` 等于 `ids[7]`。
+- 步骤 3：全名查询 `total=1, len(list)=1`（`name` 等于 `names[3]`）；子串查询 **`total=0, len(list)=0`**（锁定 `name` 精确等值语义未被改成模糊 LIKE）。
+- 步骤 4：两页 `total` 均 **3**，`len(list)` 依次 **2、1**，两页合并 ID 与 `cP1` 3 个子 ID `ElementsMatch`（不含 `P2` 的子节点）。
+- 步骤 5：`total=1, len(list)=1`，元素为 `P2` 的那 1 个子节点（无参过滤路径 `total=len(list)` 且精确过滤正确）。
+
+---
+
+#### 7.4.10 E-2-010：列表批量预加载字段与实时 balance 及详情一致（响应契约一致性）
+
+##### 设计思路
+
+批量预加载改用 `Fetch*ByIDs` 后，最容易回归的是嵌套字段/默认值形态与详情不一致、`quota_plan.balance` 丢失或内部外键字段外泄。对照 `entities.md` §2.2（本次已更正 `balance` 契约）逐项比对列表元素与详情接口返回的嵌套对象（skill 家族 8/12）。有限配额初始未消费时 `used=0, remaining=quota`，无限配额为 sentinel `used=0, remaining=100000000`（与详情完全一致即可）。
+
+##### 前提数据准备
+
+独立 Entity-Type `tFull`（level=1，同组清理），创建 2 个 Entity：
+- **Key A（Entity A）**：`quota_plan={"unlimited":false,"quota":50000,"unit":"total_token","reset_period":"monthly","pass_when_no_enough_quota":true}`，`rate_limit_policy={"enabled":true,"rules":{"tpm":[{"name":"tpm_e1","model":"*","window_minutes":1,"max_tokens":5000,"step_minutes":1}],"rpm":[]}}`，`route_rules={"enabled":true,"rules":[{"name":"er-a","cond":"default_t()","targets":[{"cluster_name":"c-ent-a","weight":100}]}]}`，`description` 非空。
+- **Entity B**：最小创建（只传 `name`/`type`，使用默认无限配额计划等默认值），`description` 用 PATCH 改为含特定文本以验证读字段（可选直接 PUT 或保持默认）。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/entities?type=<tFull>&page=1&page_size=20`。
+2. 分别请求 Entity A、B 的详情 `GET /open-api/v1/entities/{id}`。
+3. 对比列表元素与详情 `quota_plan`、`rate_limit_policy`、`route_rules` 深度相等，并检查内部字段不外泄。
+
+##### 请求参数
+
+列表 `{"type":"<tFull>","page":"1","page_size":"20"}`；详情 URI 为对应 `id`。
+
+##### 预期返回结果
+
+- 列表与详情均 **ErrNum=200**，`total=2`、`len(list)=2`。
+- Entity A、B 在列表中的 `quota_plan` / `rate_limit_policy` / `route_rules` 与各自详情对应字段 `assert.Equal`（反序列化 map 深度相等）完全相等。
+- A、B 的 `quota_plan.balance` 均存在且为 map 对象（含数值键 `used`、`remaining`），与详情 `balance` 值相等（A 初始 `used=0, remaining=50000` 量级，具体以详情值为准）。A 的 `route_rules.enabled=true` 且规则名 `er-a`（非默认占位对象）。
+- 每个列表元素 JSON map 中**不包含** `"quota_plan_id"`、`"rate_limit_policy_id"`、`"route_rules_id"`、`"inner_id"` 键（内部外键/自增字段不外泄，`json:"-"` 契约）。
+
+---
+
+#### 7.4.11 E-2-011：无参全量与空串/混合分页参数边界契约（分页契约矩阵）
+
+##### 设计思路
+
+锁定 `OptionalPagination` 以原始 query 值判定的边界语义，防止性能优化改动 `list.go` 分页分支时破坏细节行为。重点验证「`page=2` 非空但 `page_size` 为空串」会触发显式分页（因为两者不全为空），且 `page_size` 空串绑定成 0 后由 `ResolvePagination` 回落默认 20。
+
+##### 前提数据准备
+
+独立 Entity-Type `tPg`（level=1，同组清理），在其下创建 **25 个** Entity（`i=0..24`）。
+
+##### 执行步骤
+
+1. 请求 `?type=<tPg>`（无 `page`/`page_size`）。
+2. 请求 `?type=<tPg>&page=&page_size=`（两者均为空串）。
+3. 请求 `?type=<tPg>&page=2&page_size=`（`page` 非空、`page_size` 空串）。
+4. 请求 `?type=<tPg>&page_size=5`（只传 `page_size`，`page` 未传视为空）。
+
+> **本用例抓出并已修复的真实产品缺陷（2026-12-29 Phase 7）**：原 `entity/list.go`（及同族 `entity_type/list.go`）在 `OptionalPagination` 返回 `paginated=false` 时未清空 `filter.Page`/`filter.PageSize`，而 `?page=` 会被 `BindForm` 绑定为非 nil 的 `*int(0)`，导致 storage 拼出 `LIMIT 0,0` 返回空列表（违反代码注释与 `entities.md`「空串参数按未传处理」合同）。Phase 7 按合同修复两处 `else` 分支清空指针（skill 家族 2 同族接口对齐），本用例步骤 2 锁定修复后的合同行为（不按缺陷写断言）。
+
+##### 请求参数
+
+注意：`testutil.Client.Get` 原样拼接 query 值，空串值直接写 `""` 即可（`page=&page_size=` 格式合法），无需特殊转义。
+
+##### 预期返回结果
+
+- 全部 **ErrNum=200**：
+  - 步骤 1：`page=1, page_size=25, total=25`，`len(list)=25`（全量不截断）。
+  - 步骤 2：`page=1, page_size=25, total=25`，`len(list)=25`（空串与未传等价）。
+  - 步骤 3：`page=2, page_size=20, total=25`，`len(list)=5`（因 `page` 非空进入显式分页，`page_size` 空串按默认 20；与步骤 1 的 25 个 ID 合并比较——步骤 1 25 个 ID 集合等于步骤 3 第 1 页（再补查 `page=1` 得其余 20 个）+ 步骤 3 的 5 个 ID `ElementsMatch`）。
+  - 步骤 4：只传 `page_size` 非空同样进入显式分页，`page=1, page_size=5, total=25`，`len(list)=5`。
+
+---
+
+#### 7.4.12 E-2-012：列表查询 SQL 常数级与无二次全量拉取性能锁（性能回归锁）
+
+##### 设计思路
+
+用监控端口 Prometheus `sql_access` 计数差值锁死优化目标，**不写墙钟耗时阈值**。fixture 设计为**所有 25 个 Entity 的 3 类外键全部非空**，保证无论当前页 `page_size=1` 还是 `20`，页内每一行都一定有全部 3 类外键，从而关联批量 `IN` 查询次数精确可预期（消除 #337 中页内碰巧命中无外键行的分支抖动）。同时精确区分：① 单查模板（`WHERE (id=?)`）必须为 0 增量；② 批量 `IN` 模板各增量为 K。
+
+##### 前提数据准备
+
+1. 新建独立测试函数（如 `TestEntityListSQLPerfCounts`，放 `tests/entity/list/perf_count_test.go`），用 `testutil.StartServerWithMonitorAuto("")` 自建带监控端口的独立实例 `smPerf`（记录并在 `t.Cleanup` 恢复旧 `testutil.GetClient().BaseURL`，请求用指向 `smPerf.ServerURL` 的局部 client）。支持 SQLite 与 MySQL（`AIAPI_MYSQL_DSN`）。
+2. 通过局部 client `POST /entity-types`（`level=1`）与 `POST /entities` 创建 25 个 Entity，每个都显式携带：
+   - `quota_plan={"unlimited":false,"quota":10000,"unit":"total_token","reset_period":"never"}`；
+   - `rate_limit_policy={"enabled":true,"rules":{"tpm":[{"name":"tpm_e","model":"*","window_minutes":1,"max_tokens":1000,"step_minutes":1}],"rpm":[]}}`；
+   - `route_rules={"enabled":true,"rules":[{"name":"r-e","cond":"default_t()","targets":[{"cluster_name":"cluster-e","weight":100}]}]}`。
+   先预热 1 次列表请求排除连接池冷启动。
+
+##### 执行步骤
+
+1. 写辅助函数抓取 `http://<MonitorURL>/monitor/metrics`，从 `sql_access{...}` 行提取 `sql` 标签（转小写）并按类汇总：
+   - `entPageSelect`：含 `from entities` 且不含 `count(*)` 的行计数；
+   - `entCount`：含 `from entities` 且含 `count(*)` 的行计数；
+   - 对 `quota_plans`、`rate_limit_policies`、`route_rules` 三张表分别统计：含 `in(` 的 `*InSelect` 行计数，以及含 `where (id=?)`（或归一化后等价主键等值单查特征，实施时先打印一次样本 `sql` 标签确认格式）且不含 `in(` 的 `*SingleSelect` 行计数。
+2. 显式分页窗口：连续发 K=5 次 `?page=1&page_size=20`（不带 `type` 或带固定 `type` 均可，独立实例本组数据独占）前后各抓一次指标算增量；同样测 K=5 次 `page=1&page_size=1` 算另一组增量。
+3. 无参全量窗口：连续发 K=5 次 `GET /entities`（**不传** `page`/`page_size`）前后算增量。
+
+##### 请求参数
+
+显式分页：`{"page":"1","page_size":"20"}` 与 `{"page":"1","page_size":"1"}`；无参全量：空 map。
+
+##### 预期返回结果
+
+- 每次请求均 **ErrNum=200**（`page_size=20` 时 `len(list)=20`、`page_size=1` 时 `len(list)=1`，无参时 `len(list)=25`）。
+- **显式分页两组窗口（K=5）**：
+  - `entPageSelect` 增量 = **5**（每次请求恰好 1 条分页 SELECT，没有第二次全量拉取！）；
+  - `entCount` 增量 = **5**（每次请求恰好 1 条 `COUNT(*)`，由 `TEntityCount` 指标上报）；
+  - 三张关联表的 `InSelect` 增量**各 = 5**（每请求每类关联恰好 1 条批量 `IN`）；
+  - 三张关联表的 `SingleSelect`（`WHERE (id=?)` 单查模板）增量**各 = 0**（证明消除全部逐行单查 N+1）；
+  - `page_size=20` 与 `page_size=1` 两组的全部计数增量**完全相等**（断言两个结构体 `assert.Equal`）。
+- **无参全量窗口（K=5）**：
+  - `entPageSelect` 增量 = **5**，`entCount` 增量 = **0**（无参全量路径不额外发 `COUNT(*)`）；
+  - 三张关联表 `InSelect` 增量各 = **5**（25 个 ID 不足 500 分块阈值，一次批量 `IN` 拿全部），`SingleSelect` 增量各 = **0**。
 
 ---
 
@@ -1610,6 +1897,7 @@ Data 为 null。
 | E-6-002 | 删除存在子节点的 Entity | 业务规则 | 验证 ErrNum=409 |
 | E-6-003 | 删除被 API-Key 挂载的 Entity | 业务规则 | 验证 ErrNum=409 |
 | E-6-004 | 删除最大编号 Entity 后新建不复用 ID | 业务规则 | 删除后重建的 ID 序号大于被删 ID |
+| E-6-005 | 子节点/挂载存在性计数条件归因与拒绝后零变更 | 引用完整性回归 | 仅有他人子节点不阻挡本 Entity 删除（Count 条件不漏）；有子/有挂载分别 409 且回读零变更（CountEntityList 内部改） |
 
 ### 11.4 测试场景详细设计
 
@@ -1730,6 +2018,46 @@ URI：Entity id
 
 第一步：**ErrNum**：200，Data 为 null。  
 第三步：**ErrNum**：200，返回 `id` 满足 `seq(new_id) > seq(deleted_id)` 且 `new_id != deleted_id`。
+
+---
+
+#### 11.4.5 E-6-005：子节点/挂载存在性计数条件归因与拒绝后零变更（CountEntityList 内部改）
+
+##### 设计思路
+
+`entity/delete.go` 子节点检查由 `FetchEntityList({ParentID})` 改为 `CountEntityList({ParentID})`。最大的潜在缺陷是过滤条件转换漏字段（把「本 Entity 有无子节点」查成全库有子节点）或外部错误语义改变。本用例构造「**别的**父节点下有子节点、而目标节点 P2 无子节点」的场景，证明 `ParentID` count 条件精确归因；同时覆盖有子节点 409、有挂载 API-Key 409 两种拒绝路径，并对每次拒绝做回读零变更断言（skill 家族 3/5）。外部行为与既有 `E-6-001`~`003` 对称兼容（skill 家族 2/9 相邻接口回归）。
+
+##### 前提数据准备
+
+1. 独立类型 `tL1`（level=1）与子类型 `tL2`（level=2）（沿用 `TestEntity_Delete` 组内已建的两个类型，在 `TestEntity_Delete` 内 `E-6-004` 之后顺序追加，避免影响既有 001~003 基线；或单独写测试函数自建类型——实施推荐追加在 `TestEntity_Delete` 尾部子用例，使用独立新建的 Entity 不影响全局）。
+2. 创建父 `P0`（`tL1`）及其下 1 个子节点 `C0`（`tL2`，挂在 `P0` 下）——用于验证「库中存在别人的子节点」。
+3. 创建父 `P1`（`tL1`）及其下 3 个子节点 `C11, C12, C13`（`tL2`）——有子节点删除应 409。
+4. 创建 `E2`（`tL1` 平级节点，无子节点）并创建 1 个挂载到 `E2` 的 API-Key（`testutil.CreateAPIKey(desc, E2)`）——有挂载无子节点应 409。
+5. 创建 `P2`（`tL1`，无子节点、无挂载 API-Key）——自身无子节点（尽管库中有 `P0` 和 `P1` 的子节点）应正常删除 200。
+
+##### 执行步骤
+
+1. 记录基线：`GET /entities?type=<tL1>`（或 `parent_id` 查询）确认各 Entity 存在；尝试删除 `P1`（有 3 个子节点）。
+2. `P1` 返回 409 后：回读 `GET /entities/{P1}` 详情，并用 `?parent_id=<P1>&page_size=20`（显式分页）查询子列表。
+3. 尝试删除 `E2`（有挂载 API-Key，无子节点）；409 后回读 `E2` 详情并确认挂载 API-Key 详情仍可查到且 `entity_id` 不变。
+4. 尝试删除 `P2`（自身无子节点但库中其他父有子节点）；验证 200 成功且详情回读 404。
+
+##### 请求参数
+
+DELETE `/open-api/v1/entities/{id}`（URI `id` 分别为 `P1`、`E2`、`P2`）；回读用 `GET /entities/{id}` 与 `GET /entities`（`parent_id`/`type` 过滤）。
+
+##### 预期返回结果
+
+- 步骤 1、2（`P1` 有子节点）：
+  - DELETE 返回 **ErrNum=409**，`ErrMsg` 含 `entity has children`；
+  - 拒绝后回读：`GET /entities/{P1}` 200 且 `name` 未变；`GET /entities?type=<tL2>&parent_id=<P1>` 显式分页 `total=3` 且 3 个子 ID `ElementsMatch` 等于 `{C11,C12,C13}`（回读零变更）。
+- 步骤 3（`E2` 有挂载 API-Key）：
+  - DELETE 返回 **ErrNum=409**（子节点 count 为 0 放行进入挂载 Key count 检查，命中挂载检查拒绝；`ErrMsg` 含 `associated api-keys`）；
+  - 拒绝后回读：`E2` 详情 200 且字段不变，挂载 API-Key 详情 200 且 `entity_id` 仍为 `E2`。
+- 步骤 4（`P2` 自身无子节点）：
+  - DELETE 返回 **ErrNum=200**（证明 `ParentID` count 条件没有把 `P0`/`P1` 的子节点错误统计到 `P2` 头上）；
+  - 随后 `GET /entities/{P2}` 返回 **404**。
+- 清理顺序（`t.Cleanup`）：删 API-Key → 删 `C0`/`C11`/`C12`/`C13` 子节点 → 删 `P0`/`P1`/`E2` 父节点与实体（`tL2` 引用清空后再删类型）→ 删 `tL2`、`tL1` 类型。集合断言用 `ElementsMatch`，不用 `Contains` 代表全集。
 
 ---
 

@@ -232,12 +232,7 @@ func (m *EntityManager) FetchEntityList(ctx context.Context, filter *EntityFilte
 		if err != nil {
 			return err
 		}
-		for _, one := range list {
-			if err := m.populateAssociatedData(ctx, one); err != nil {
-				return err
-			}
-		}
-		return nil
+		return m.populateAssociatedDataBatch(ctx, list)
 	})
 	if err != nil {
 		return nil, err
@@ -249,6 +244,11 @@ func (m *EntityManager) FetchEntityList(ctx context.Context, filter *EntityFilte
 	}
 
 	return list, nil
+}
+
+// CountEntityList counts entities matching filter without loading associated configs or balances.
+func (m *EntityManager) CountEntityList(ctx context.Context, filter *EntityFilter) (int64, error) {
+	return m.storager.CountEntityList(ctx, filter)
 }
 
 // UpdateEntity 更新 Entity

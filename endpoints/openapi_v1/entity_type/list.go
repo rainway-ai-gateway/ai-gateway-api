@@ -51,6 +51,10 @@ func EntityTypeListAction(req *http.Request) (interface{}, error) {
 	if paginated {
 		filter.Page = &page
 		filter.PageSize = &pageSize
+	} else {
+		// Clear 0-valued pointers bound from empty ?page=/page_size= strings.
+		filter.Page = nil
+		filter.PageSize = nil
 	}
 
 	list, err := container.EntityTypeManager.FetchEntityTypeList(req.Context(), filter)

@@ -2,7 +2,7 @@
 
 ## 1. 模块概述
 
-Entity-Type 模块用于定义 Entity 的类型及层级级别，是创建 Entity 的前置条件。v0.3.0 无结构性变更。
+Entity-Type 模块用于定义 Entity 的类型及层级级别，是创建 Entity 的前置条件。v0.3.0 无结构性变更。2026-12-29 Entity 列表性能优化中，删除 Entity-Type 前的引用检查内部由全量拉取 `FetchEntityList` 改为 `CountEntityList`（`COUNT(*)`），对外返回码、错误文案与引用保护行为完全不变。
 
 ## 2. 接口列表
 
@@ -19,11 +19,13 @@ Entity-Type 模块用于定义 Entity 的类型及层级级别，是创建 Entit
 | 接口 | 测试用例数 |
 |------|-----------|
 | 创建 Entity-Type | 11 |
-| 查询 Entity-Type 列表 | 2 |
+| 查询 Entity-Type 列表 | 7 |
 | 查询单个 Entity-Type | 2 |
 | 更新 Entity-Type | 7 |
-| 删除 Entity-Type | 2 |
-| **合计** | **23** |
+| 删除 Entity-Type | 4 |
+| **合计** | **30** |
+
+> 统计口径说明：列表行含原代码已存在但原文档漏登的 `ET-2-003`~`ET-2-006`（补登）及本次新增 `ET-2-007`，由 2 调整为 7；删除行含补登 `ET-5-003` 及新增 `ET-5-004` 由 2 调整为 4；合计相应由 23 调整为 30。
 
 ## 4. 认证方式
 
@@ -492,8 +494,8 @@ entity_type/
 
 | 参数名 | 类型 | 必填 | 说明 |
 |--------|------|------|------|
-| page | int | N | 页码，默认 1 |
-| page_size | int | N | 每页条数，默认 20，最大 100 |
+| page | int | N | 未传分页参数（含空串 `page=`）返回全量；显式分页默认 1 |
+| page_size | int | N | 未传分页参数返回全量；显式分页默认 20，最大 100（clamp） |
 | id | int64 | N | 按内部 ID 过滤 |
 | type_name | string | N | 按类型名过滤 |
 | level | int | N | 按层级级别过滤 |
@@ -514,6 +516,11 @@ entity_type/
 |------|------|---------|---------|
 | ET-2-001 | 查询 Entity-Type 列表 | 正常参数 | 返回分页结构 |
 | ET-2-002 | 分页参数边界 | 边界值 | page=1&page_size=1 |
+| ET-2-003 | 无分页参数时返回全部匹配记录（补登既有） | 契约回归 | 无参返回全量且 `page_size=total` |
+| ET-2-004 | 过滤 + 无分页参数返回全部匹配（补登既有） | 契约回归 | 带过滤无参时返回全部匹配 |
+| ET-2-005 | 无参模式不受 20 条上限截断（补登既有） | 契约回归 | 超 20 条无参不截断 |
+| ET-2-006 | 显式分页的 clamp 语义保持（补登既有） | 边界值 | 非法分页值 clamp 而非 422 |
+| ET-2-007 | 空串分页参数 `?page=&page_size=` 按未传处理 | 缺陷修复回归 | 空串分页参数等价无参返回全量（修复 `BindForm` 绑定 0 指针未清空导致 `LIMIT 0,0` 返回空的 bug） |
 
 ### 7.4 测试场景详细设计
 
@@ -590,6 +597,42 @@ page=1&page_size=1
 | pagination.page | 1 | Equals |
 | pagination.page_size | 1 | Equals |
 | pagination.total | ≥ 2 | Gte |
+
+---
+
+#### 7.4.3 ET-2-003 ~ ET-2-006：既有无参全量与 clamp 用例（补登设计摘要）
+
+以下 4 个用例代码已在 `entity_type/list/list_test.go` 实现（与 `/entities` 的 `E-2-004`~`E-2-007` 同源于 #303 后续修订），此处补登设计对齐：
+
+| 编号 | 步骤与请求 | 预期结果 |
+|------|-----------|---------|
+| `ET-2-003` | 不带分页参数 `GET /entity-types` | **ErrNum=200**；返回全部匹配，`page=1`、`page_size=total`、`len(list)=total` |
+| `ET-2-004` | 带过滤条件但不带分页参数 `GET /entity-types?...` | **ErrNum=200**；返回全部匹配，`page_size=total` |
+| `ET-2-005` | 创建 >20 个 Entity-Type 后无参 `GET /entity-types` | **ErrNum=200**；不被默认 20 截断，`len(list)==total` |
+| `ET-2-006` | `GET /entity-types` 传 `page_size=500` 或 `page=-1` 等非法分页值 | **ErrNum=200**（不 422）；clamp 到 `page=1, page_size=100` 或 `page=1, page_size=20` |
+
+#### 7.4.4 ET-2-007：空串分页参数 `?page=&page_size=` 按未传处理（缺陷修复回归）
+
+##### 设计思路
+
+锁定「空串 `?page=&page_size=` 等价于未传」的合同，拦截 `BindForm` 将空串绑定为 `*int(0)` 后未清空导致 storage 拼 `LIMIT 0,0` 返回空列表的缺陷（修复后代码在 `!paginated` 分支显式清空 `filter.Page`/`filter.PageSize`）。
+
+##### 前提数据准备
+
+创建 2 个独立 `EntityType`（用于清理验证并保证库内至少非空），测试结束 `defer DeleteEntityType` 清理。
+
+##### 执行步骤
+
+1. 请求 `GET /open-api/v1/entity-types?page=&page_size=`（原始 query 含空串 `page` 和 `page_size`）。
+2. 解析 `Data.list` 与 `Data.pagination`。
+
+##### 请求参数
+
+`map[string]string{"page": "", "page_size": ""}`。
+
+##### 预期返回结果
+
+- **ErrNum=200**；`list` 非空数组（长度 `L > 0`）；`pagination.total == L` 且 `pagination.page_size == total == L`（无参全量元数据自洽，绝不返回 `total=0` 空页）。
 
 ---
 
@@ -1012,6 +1055,8 @@ Data 为 null。
 |------|------|---------|---------|
 | ET-5-001 | 删除 Entity-Type | 正常参数 | 删除成功，再次查询返回 404 |
 | ET-5-002 | 删除被 Entity 引用的 Entity-Type | 业务规则 | 验证 ErrNum=409 |
+| ET-5-003 | 删除非法名（连字符开头）（补登既有） | 异常参数 | 验证非法 URI 名返回 ErrNum=422 且不误删其他类型 |
+| ET-5-004 | 类型引用计数条件归因与 409 回读零变更 | 引用完整性回归 | 其他类型被引用不阻挡本类型删除；本类型被引用 409 后类型与 Entity 回读均不变（CountEntityList 内部改） |
 
 ### 10.4 测试场景详细设计
 
@@ -1072,6 +1117,61 @@ URI：`referenced_type`
 **ErrNum**：409  
 **ErrMsg**：类型被引用无法删除的错误信息  
 **Data**：null
+
+---
+
+#### 10.4.3 ET-5-003：删除非法名（连字符开头）（补登既有）
+
+##### 设计思路
+
+验证非法格式的 `type_name` 在 URI 校验阶段返回参数错误而不触发误删。
+
+##### 前提数据准备
+
+无需特定 fixture（负向请求 `-a`）。
+
+##### 执行步骤
+
+1. 发送 DELETE 请求到 `/open-api/v1/entity-types/-a`。
+
+##### 请求参数
+
+URI：`/open-api/v1/entity-types/-a`。
+
+##### 预期返回结果
+
+- **ErrNum=422**（参数非法，非 409 也非 500）。
+
+---
+
+#### 10.4.4 ET-5-004：类型引用计数条件归因与 409 回读零变更（CountEntityList 内部改）
+
+##### 设计思路
+
+类型删除引用检查改用 `CountEntityList({Type: ...})` 后，需验证 `Type` 过滤条件在 count 中准确（其他类型被引用不会误伤本类型删除）以及被拒绝后资源回读零变更（skill 家族 3/5）。与既有 `ET-5-001`/`ET-5-002` 互补（它们覆盖单类型有无引用，本条覆盖混合类型并存时的归因隔离）。
+
+##### 前提数据准备
+
+1. 创建类型 `T1`（run-scoped 唯一 `type_name`，level=1，无 Entity 引用）。
+2. 创建类型 `T2`（run-scoped 唯一 `type_name`，level=1）并创建 1 个 Entity `entT2`（`type=T2`）。
+3. `t.Cleanup` 按「先删 `entT2` → 删 `T2` → 删 `T1`（若未删）」顺序清理。
+
+##### 执行步骤
+
+1. 先执行 DELETE `/open-api/v1/entity-types/{T1}`（T1 自身无引用但库中 `T2` 有引用）。
+2. 验证 `T1` 详情回读 404；执行 DELETE `/open-api/v1/entity-types/{T2}`（T2 有 1 个 Entity 引用）。
+3. `T2` 拒绝后回读：`GET /entity-types/{T2}` 详情，以及 `GET /entities/{entT2}` 详情（记录其 `type` 字段与 `name`）。
+4. 再对 `T2` 发一次 DELETE（重复拒绝幂等性验证），重复步骤 3 回读。
+
+##### 请求参数
+
+DELETE URI `/open-api/v1/entity-types/<T1>` 与 `/open-api/v1/entity-types/<T2>`；回读 GET `/open-api/v1/entity-types/{type_name}` 和 `/open-api/v1/entities/{id}`。
+
+##### 预期返回结果
+
+- 步骤 1（`T1` 无自身引用）：返回 **ErrNum=200**；随后 GET `T1` 返回 **404**（证明 `CountEntityList` 的 `Type` 条件没有把 `T2` 的引用算进来）。
+- 步骤 2（`T2` 有引用）：两次 DELETE 均返回 **ErrNum=409**，`ErrMsg` 含 `associated entities`。
+- 步骤 3、4（回读零变更）：两次拒绝后 GET `T2` 均 200 且 `type_name`/`level`/`description` 与删除前一致；GET `entT2` 均 200 且 `type == T2`、`name` 不变（引用未悬空、数据未部分删除）。集合与计数无 `Contains` 替代全集问题（精确单条断言）。
 
 ---
 
