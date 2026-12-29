@@ -113,7 +113,8 @@ func rateLimitPolicyFilterToParam(filter *rate_limit_policy.RateLimitPolicyFilte
 	}
 
 	return &dao.TRateLimitPolicyParam{
-		ID: filter.ID,
+		ID:  filter.ID,
+		IDs: filter.IDs,
 	}
 }
 

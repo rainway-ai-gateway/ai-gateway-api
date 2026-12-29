@@ -67,6 +67,14 @@ func (s *fakeEntityStorager) FetchEntityList(ctx context.Context, filter *entity
 	return nil, nil
 }
 
+func (s *fakeEntityStorager) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	if s.listFn != nil {
+		list, err := s.listFn(ctx, filter)
+		return int64(len(list)), err
+	}
+	return 0, nil
+}
+
 func (s *fakeEntityStorager) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {
 	if s.updateFn != nil {
 		return s.updateFn(ctx, filter, param)
@@ -309,6 +317,10 @@ type fakeAPIKeyStorager struct {
 	createTokenFn    func(ctx context.Context, param *api_key.APIKeyTokenParam) (int64, error)
 	updateTokenFn    func(ctx context.Context, filter *api_key.APIKeyTokenFilter, param *api_key.APIKeyTokenParam) error
 	fetchTokenListFn func(ctx context.Context, filter *api_key.APIKeyTokenFilter) ([]*api_key.APIKeyTokenParam, error)
+}
+
+func (s *fakeAPIKeyStorager) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
 }
 
 func (s *fakeAPIKeyStorager) FetchAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {

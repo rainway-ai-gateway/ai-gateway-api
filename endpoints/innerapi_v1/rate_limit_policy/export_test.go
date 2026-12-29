@@ -57,6 +57,10 @@ func (f *fakeAPIKeyStoragerForRateLimit) FetchAPIKeyList(ctx context.Context, fi
 	return nil, nil
 }
 
+func (f *fakeAPIKeyStoragerForRateLimit) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeAPIKeyStoragerForRateLimit) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {
 	return 0, nil
 }
@@ -93,6 +97,10 @@ func (f *fakeEntityStoragerForRateLimit) FetchEntity(ctx context.Context, filter
 
 func (f *fakeEntityStoragerForRateLimit) FetchEntityList(ctx context.Context, filter *entity.EntityFilter) ([]*entity.EntityParam, error) {
 	return nil, nil
+}
+
+func (f *fakeEntityStoragerForRateLimit) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	return 0, nil
 }
 
 func (f *fakeEntityStoragerForRateLimit) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {

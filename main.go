@@ -29,6 +29,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	_ "net/http/pprof"
@@ -42,6 +43,7 @@ import (
 	"github.com/rainway-ai-gateway/ai-gateway-api/endpoints"
 	"github.com/rainway-ai-gateway/ai-gateway-api/stateful"
 	"github.com/rainway-ai-gateway/ai-gateway-api/stateful/container/rdb"
+	"github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/api_key"
 	"github.com/rainway-ai-gateway/ai-gateway-api/version"
 )
 
@@ -118,6 +120,12 @@ func main() {
 	// message instead (issue #264).
 	if err := stateful.CheckEncryptedColumnTypes(); err != nil {
 		stateful.Exit("CheckEncryptedColumnTypes", err, -1)
+	}
+
+	// Fill key_suffix from decrypted keys after schema upgrade and before accepting
+	// HTTP traffic. Refuses to start on schema mismatch (e.g. missed upgrade SQL).
+	if _, err := api_key.BackfillAPIKeySuffix(context.Background(), stateful.NewBFEDBContext, 200); err != nil {
+		stateful.Exit("BackfillAPIKeySuffix", err, -1)
 	}
 
 	serverStartUp()

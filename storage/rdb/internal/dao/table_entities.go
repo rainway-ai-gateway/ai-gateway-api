@@ -19,6 +19,7 @@ import (
 
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib"
 	"github.com/rainway-ai-gateway/ai-gateway-api/lib/xerror"
+	"github.com/rainway-ai-gateway/ai-gateway-api/stateful"
 	"github.com/rainway-ai-gateway/ai-gateway-api/storage/rdb/internal/dao/internal"
 )
 
@@ -70,6 +71,7 @@ func TEntityList(dbCtx lib.DBContexter, where *TEntityParam) ([]*TEntity, error)
 type TEntityParam struct {
 	ID                *int64     `db:"id"`
 	EntityID          *string    `db:"entity_id"`
+	EntityIDs         []string   `db:"entity_id,in"`
 	Name              *string    `db:"name"`
 	Description       *string    `db:"description"`
 	Type              *string    `db:"type"`
@@ -84,6 +86,56 @@ type TEntityParam struct {
 
 	OrderBy *string `db:"_orderby"`
 	Limit   []uint  `db:"_limit"`
+}
+
+// TEntityCount returns the number of rows matched by where, ignoring Limit and OrderBy.
+func TEntityCount(dbCtx lib.DBContexter, where *TEntityParam) (int64, error) {
+	var whereParam TEntityParam
+	if where != nil {
+		whereParam = *where
+	}
+	whereParam.Limit = nil
+	whereParam.OrderBy = nil
+	if len(whereParam.EntityIDs) == 0 {
+		whereParam.EntityIDs = nil
+	}
+	whereMap := internal.Struct2Where(&whereParam)
+	if len(whereMap) == 0 {
+		whereMap = nil
+	}
+
+	build := internal.NewSelectBuilder(tEntityTableName, whereMap, []string{"count(*)"})
+	sql, args, err := build.Compile()
+	if err != nil {
+		return 0, xerror.WrapDaoError(err)
+	}
+
+	now := time.Now()
+	rows, err := dbCtx.Execer().QueryContext(dbCtx, sql, args...)
+	record := &stateful.SQLRecord{
+		SQL:  sql,
+		Args: args,
+		Err:  err,
+		Cost: time.Since(now),
+	}
+	defer record.Print(dbCtx)
+	if err != nil {
+		return 0, xerror.WrapDaoError(err)
+	}
+	defer rows.Close()
+
+	var count int64
+	if rows.Next() {
+		if err := rows.Scan(&count); err != nil {
+			record.Err = err
+			return 0, xerror.WrapDaoError(err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		record.Err = err
+		return 0, xerror.WrapDaoError(err)
+	}
+	return count, nil
 }
 
 // TEntityCreate One/Multiple
@@ -114,4 +166,23 @@ func TEntityUpdate(dbCtx lib.DBContexter, val, where *TEntityParam) (int64, erro
 // TEntityDelete Delete One/Multiple
 func TEntityDelete(dbCtx lib.DBContexter, where *TEntityParam) (int64, error) {
 	return internal.Delete(dbCtx, tEntityTableName, where)
+}
+
+// TEntityIDsByNameLike returns only entity_id values of entities whose name matches pattern (LIKE).
+func TEntityIDsByNameLike(dbCtx lib.DBContexter, namePattern string) ([]string, error) {
+	var rows []*TEntity
+	if err := internal.QueryListMap(dbCtx, tEntityTableName,
+		map[string]interface{}{"name like": namePattern}, []string{"entity_id"}, &rows); err != nil {
+		if xerror.Cause(err) == internal.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entityIDs := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r != nil {
+			entityIDs = append(entityIDs, r.EntityID)
+		}
+	}
+	return entityIDs, nil
 }

@@ -76,6 +76,12 @@ func (s *EntityStorager) FetchEntityList(ctx context.Context, filter *entity.Ent
 	}
 
 	where := entityFilterToParam(filter)
+	if where == nil {
+		where = &dao.TEntityParam{}
+	}
+	if where.OrderBy == nil {
+		where.OrderBy = lib.PString("id ASC")
+	}
 	list, err := dao.TEntityList(dbCtx, where)
 	if err != nil {
 		return nil, err
@@ -87,6 +93,22 @@ func (s *EntityStorager) FetchEntityList(ctx context.Context, filter *entity.Ent
 	}
 
 	return rst, nil
+}
+
+// CountEntityList counts matching rows with the same filter as FetchEntityList,
+// ignoring pagination and without expanding associated configs.
+func (s *EntityStorager) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	dbCtx, err := s.dbCtxFactory(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var countFilter entity.EntityFilter
+	if filter != nil {
+		countFilter = *filter
+	}
+	countFilter.Page = nil
+	countFilter.PageSize = nil
+	return dao.TEntityCount(dbCtx, entityFilterToParam(&countFilter))
 }
 
 func (s *EntityStorager) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {
@@ -117,7 +139,8 @@ func entityFilterToParam(filter *entity.EntityFilter) *dao.TEntityParam {
 	}
 
 	hasCondition := filter.EntityID != nil || filter.Name != nil ||
-		filter.Type != nil || filter.ParentID != nil || filter.QuotaPlanID != nil || filter.RouteRulesID != nil
+		filter.Type != nil || filter.ParentID != nil || filter.QuotaPlanID != nil ||
+		filter.RouteRulesID != nil || len(filter.EntityIDs) > 0
 
 	if !hasCondition && (filter.Page == nil || filter.PageSize == nil) {
 		return nil
@@ -130,6 +153,9 @@ func entityFilterToParam(filter *entity.EntityFilter) *dao.TEntityParam {
 		ParentID:     filter.ParentID,
 		QuotaPlanID:  filter.QuotaPlanID,
 		RouteRulesID: filter.RouteRulesID,
+	}
+	if len(filter.EntityIDs) > 0 {
+		param.EntityIDs = filter.EntityIDs
 	}
 
 	if filter.Page != nil && filter.PageSize != nil {

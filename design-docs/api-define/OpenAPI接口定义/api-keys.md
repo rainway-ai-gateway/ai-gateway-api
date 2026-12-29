@@ -284,12 +284,45 @@
 
 | 参数名 | 类型 | 参数含义 | 必填 | 补充描述 | 合法性条件 |
 | - | - | - | - | - | - |
-| page | int | 页码 | N | 默认1 | 必须 >0 |
-| page_size | int | 每页条数 | N | 默认20，最大100 | 取值范围 1-100 |
-| enabled | bool | 是否启用过滤 | N | - | - |
-| entity_id | string | 按挂载的Entity ID过滤 | N | - | 长度不超过 64 字符 |
-| unlimited_quota | bool | 是否无限配额过滤 | N | - | - |
+| page | int | 页码 | N | 默认1 | 必须 >0，否则返回 422 |
+| page_size | int | 每页条数 | N | 默认20，最大100 | 取值范围 1-100，超出返回 422 |
+| enabled | bool | 是否启用过滤 | N | 按 API-Key 自身开关 `enabled` 过滤 | 布尔字符串（`true`/`false`） |
+| entity_id | string | 按挂载的Entity ID精确过滤 | N | - | 长度不超过 64 字符，超出返回 422 |
+| unlimited_quota | bool | 是否无限配额过滤（Key 级标志） | N | 过滤 `api_keys` 表上的 `unlimited_quota` 字段，与下方 `quota_plan_unlimited` 不同 | 布尔字符串 |
+| id | string | 按 API-Key 标识模糊过滤 | N | 对 `id` 字段做子串模糊匹配（区别于 `entity_id` 的精确匹配） | 长度不超过 255 字节，超出返回 422；空字符串视为不过滤 |
+| key | string | 按完整 API-Key 值精确过滤 | N | 服务端对明文计算 HMAC-SHA256 后匹配 `api_key_hash`，支持加密存储下的索引精确查询；不支持子串/片段模糊匹配，也不支持输入掩码展示串匹配；与 `key_suffix` 互斥 | 长度不超过 255 字节，超出返回 422；空字符串视为不过滤 |
+| key_suffix | string | 按 API-Key 末尾 4 位字符精确过滤 | N | 按明文 Key 的最后 4 个字符精确匹配（匹配 `api_keys.key_suffix` 列），与页面掩码 Key 展示的尾 4 位一致，普通角色与只读角色均可使用；因尾号可能重复，返回所有匹配该尾号的候选 Key 列表 | 非空时长度必须恰好 4 字节且不含空白字符，否则返回 422；与 `key` 同时传入非空返回 422；空字符串视为不过滤 |
+| description | string | 按描述模糊过滤 | N | 对 `description` 字段做子串模糊匹配 | 长度不超过 512 字节，超出返回 422；空字符串视为不过滤 |
+| quota_plan_unlimited | bool | 按关联配额计划的无限配额标志过滤 | N | 对应列表项 `quota_plan.unlimited`：`true` 匹配已挂载且计划 `unlimited=true` 的 Key；`false` 匹配计划 `unlimited=false` **或未挂载配额计划**（`quota_plan_id` 为空）的 Key | 布尔字符串 |
+| rate_limit_policy_enabled | bool | 按关联限流策略的启用状态过滤 | N | 对应列表项 `rate_limit_policy.enabled`：`true` 匹配已挂载且策略 `enabled=true` 的 Key；`false` 匹配策略 `enabled=false` **或未挂载限流策略**（`rate_limit_policy_id` 为空）的 Key | 布尔字符串 |
+| entity_name | string | 按挂载 Entity 的名称模糊过滤 | N | 对挂载 Entity 的 `name` 做子串模糊匹配；未挂载 Entity 的 Key 不匹配 | 长度不超过 512 字节，超出返回 422；空字符串视为不过滤 |
+| sort_by | string | 排序字段 | N | 支持白名单：`id`、`description`、`enabled`、`create_time`（分别对应 `id`、`description`、`enabled`、`create_time`）；不传时默认按内部主键 `inner_id` 升序 | 非空时必须在白名单内，否则返回 422 |
+| sort_order | string | 排序方向 | N | `asc` 或 `desc`（大小写不敏感，默认 `asc`） | 非空时必须为 `asc`/`desc`（忽略大小写），否则返回 422；仅传 `sort_order` 而不传 `sort_by` 时返回 422 |
 
+**过滤与排序规则说明**
+
+1. **过滤组合**：所有非空过滤参数之间取 **AND**（交集）。例如同时传 `id=proj` 与 `description=生产` 时，只返回 `id` 含 `proj` 且描述含 `生产` 的 Key。`key` 与 `key_suffix` 为两种互斥的 Key 检索方式，不允许同时传入非空值。
+2. **服务端全表筛选与分页**：过滤与排序在数据库层对全表生效后再分页，`list` 为当前页数据，`pagination.total` 为**满足全部过滤条件的总条数（与页码无关）**，不是当前页 `list` 的长度。模糊匹配使用参数化 `LIKE '%...%'`（输入中的 `%`、`_` 按 SQL LIKE 通配符解释；是否区分大小写遵循数据库表 collation 默认行为）。
+3. **Key 检索与角色脱敏**：由于底层 `api_key` 列加密存储，`key` 参数通过哈希精确比对完整 Key 明文，而 `key_suffix` 通过独立存储的明文尾 4 位列做等值匹配。输入掩码展示串（含 `*`）按 `key` 查不会命中（返回 `list=[], total=0`），也不会报错。
+   - `key`：完整 Key 精确匹配，至多命中 1 条；系统管理员（只读）可按完整明文检索，但返回的 `key` 字段仍为掩码值。
+   - `key_suffix`：末尾 4 个字符精确匹配，普通角色与只读角色均可直接使用页面上看到的尾 4 位检索（只读返回的 `key` 同样保持掩码）。尾号不保证唯一，`total` 可能大于 1，调用方需遍历分页或结合 `id`/`description` 进一步区分。
+4. **存量数据升级与回填说明**：`key_suffix` 是新增数据库列（`varchar(4) NOT NULL DEFAULT ''`，非唯一普通索引）。存量环境需先执行 `database/db_ddl_upgrade_key_suffix.sql` 完成加列加索引，再启动新版 `ai-gateway-api`；服务启动时会在对外提供 HTTP 服务前自动对存量加密/明文 Key 做幂等回填。回填完成前若强行以旧进程或未完成加列的环境查询，`key_suffix` 空值行不会被 4 位尾号参数命中。回填 UPDATE 会把被回填老行的 `update_time` 刷新为首次回填时间（数据库自动时间戳/触发器所致），`create_time`、Key 值与配额等业务配置不变。
+5. **排序稳定性**：指定 `sort_by` 时，服务端按对应列及 `sort_order` 排序，并固定追加内部唯一主键 `inner_id ASC` 作为二级排序键，保证相同排序值的记录在翻页时不重复、不遗漏。
+6. **非法参数响应**：上述参数校验失败均返回 **HTTP 422**（参数错误），不执行查询。
+
+**请求示例**
+
+按标识与描述模糊搜索并筛选排序：
+
+```http
+GET /open-api/v1/api-keys?id=proj-a&description=生产&enabled=true&quota_plan_unlimited=false&sort_by=create_time&sort_order=desc&page=1&page_size=20
+```
+
+按 Key 末尾 4 位检索（如页面掩码 Key 尾号 `3m7p`）：
+
+```http
+GET /open-api/v1/api-keys?key_suffix=3m7p&page=1&page_size=20
+```
 
 **返回数据（Data内容）**
 
@@ -297,8 +330,8 @@
 
 | 参数名 | 类型 | 参数含义 | 补充描述 |
 | - | - | - | - |
-| list | []APIKey | API-Key列表 | 元素字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`） |
-| pagination | object | 分页信息 | 包含`page`、`page_size`、`total`；未传分页参数时为 `page=1`、`page_size=20`；`total` 为满足 `enabled`/`entity_id`/`unlimited_quota` 过滤条件的总条数 |
+| list | []APIKey | API-Key列表 | 元素字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`，由服务端批量读取实时余额填充）；关联的`quota_plan`/`rate_limit_policy`/`route_rules`/`entity`完整返回。接口不返回顶层`remaining_quota`字段，剩余额度统一读取`quota_plan.balance.remaining` |
+| pagination | object | 分页信息 | 包含`page`、`page_size`、`total`；未传分页参数时为 `page=1`、`page_size=20`；`total` 为满足全部过滤条件（`enabled`/`entity_id`/`unlimited_quota` 以及新增筛选/搜索参数）的总条数，与分页无关 |
 
 ---
 
@@ -321,7 +354,7 @@
 
 **返回数据（Data内容）**
 
-字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`）。
+字段同2.1数据模型，`quota_plan`中包含`balance`字段（含`used`和`remaining`）。与列表一致，不返回顶层`remaining_quota`字段，剩余额度统一读取`quota_plan.balance.remaining`。
 
 ---
 

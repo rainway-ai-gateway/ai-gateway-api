@@ -63,6 +63,7 @@ func TRouteRulesList(dbCtx lib.DBContexter, where *TRouteRulesParam) ([]*TRouteR
 
 type TRouteRulesParam struct {
 	ID        *int64     `db:"id"`
+	IDs       []int64    `db:"id,in"`
 	Type      *string    `db:"type"`
 	Owner     *string    `db:"owner"`
 	Enabled   *bool      `db:"enabled"`

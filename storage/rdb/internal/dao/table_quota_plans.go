@@ -68,6 +68,7 @@ func TQuotaPlanList(dbCtx lib.DBContexter, where *TQuotaPlanParam) ([]*TQuotaPla
 
 type TQuotaPlanParam struct {
 	ID                    *int64           `db:"id"`
+	IDs                   []int64          `db:"id,in"`
 	Unlimited             *bool            `db:"unlimited"`
 	PassWhenNoEnoughQuota *bool            `db:"pass_when_no_enough_quota"`
 	Quota                 *decimal.Decimal `db:"quota"`
@@ -135,4 +136,23 @@ func TQuotaPlanClaimPeriodReset(dbCtx lib.DBContexter, id int64, periodStart tim
 // TQuotaPlanDelete Delete One/Multiple
 func TQuotaPlanDelete(dbCtx lib.DBContexter, where *TQuotaPlanParam) (int64, error) {
 	return internal.Delete(dbCtx, tQuotaPlanTableName, where)
+}
+
+// TQuotaPlanIDsByUnlimited returns only primary key IDs of quota plans matching unlimited.
+func TQuotaPlanIDsByUnlimited(dbCtx lib.DBContexter, unlimited bool) ([]int64, error) {
+	var rows []*TQuotaPlan
+	if err := internal.QueryListMap(dbCtx, tQuotaPlanTableName,
+		map[string]interface{}{"unlimited": unlimited}, []string{"id"}, &rows); err != nil {
+		if xerror.Cause(err) == internal.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		if r != nil {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids, nil
 }

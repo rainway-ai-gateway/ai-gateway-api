@@ -57,13 +57,13 @@ func EntityTypeDeleteAction(req *http.Request) (interface{}, error) {
 		return nil, xerror.WrapRecordNotExist("Entity-Type")
 	}
 
-	entities, err := container.EntityManager.FetchEntityList(req.Context(), &entity.EntityFilter{
+	entityCount, err := container.EntityManager.CountEntityList(req.Context(), &entity.EntityFilter{
 		Type: delReq.TypeName,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(entities) > 0 {
+	if entityCount > 0 {
 		return nil, xerror.WrapConflictErrorWithMsg("cannot delete entity type with associated entities")
 	}
 

@@ -37,6 +37,10 @@ func (f *fakeAPIKeyStoragerForAIRoute) FetchAPIKeyList(ctx context.Context, filt
 	return nil, nil
 }
 
+func (f *fakeAPIKeyStoragerForAIRoute) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeAPIKeyStoragerForAIRoute) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {
 	return 0, nil
 }
@@ -73,6 +77,10 @@ func (f *fakeEntityStoragerForAIRoute) FetchEntity(ctx context.Context, filter *
 
 func (f *fakeEntityStoragerForAIRoute) FetchEntityList(ctx context.Context, filter *entity.EntityFilter) ([]*entity.EntityParam, error) {
 	return nil, nil
+}
+
+func (f *fakeEntityStoragerForAIRoute) CountEntityList(ctx context.Context, filter *entity.EntityFilter) (int64, error) {
+	return 0, nil
 }
 
 func (f *fakeEntityStoragerForAIRoute) UpdateEntity(ctx context.Context, filter *entity.EntityFilter, param *entity.EntityParam) (int64, error) {

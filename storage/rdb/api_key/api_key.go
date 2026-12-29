@@ -70,7 +70,7 @@ func (rpps *APIKeyStorager) CreateAPIKey(ctx context.Context,
 }
 
 func newAPIKeyDataToParam(param *api_key.APIKeyParam) (*dao.TAPIKeyParam, error) {
-	var key, keyHash *string
+	var key, keyHash, keySuffix *string
 	if param.Key != nil && *param.Key != "" {
 		encKey, err := stateful.EncryptIfEnabled(*param.Key)
 		if err != nil {
@@ -78,12 +78,14 @@ func newAPIKeyDataToParam(param *api_key.APIKeyParam) (*dao.TAPIKeyParam, error)
 		}
 		key = lib.PString(encKey)
 		keyHash = lib.PString(xcrypto.KeyHash(*param.Key))
+		keySuffix = lib.PString(keyLast4(*param.Key))
 	}
 	return &dao.TAPIKeyParam{
 		ID:                param.ID,
 		Enable:            param.Enable,
 		Key:               key,
 		KeyHash:           keyHash,
+		KeySuffix:         keySuffix,
 		Description:       param.Description,
 		UnlimitedQuota:    param.UnlimitedQuota,
 		ExpiredTime:       param.ExpiredTime,
@@ -116,6 +118,9 @@ func newAPIKeyFilterToParam(filter *api_key.APIKeyFilter) *dao.TAPIKeyParam {
 	if filter.Key != nil && *filter.Key != "" {
 		param.KeyHash = lib.PString(xcrypto.KeyHash(*filter.Key))
 	}
+	if filter.KeySuffix != nil && *filter.KeySuffix != "" {
+		param.KeySuffix = filter.KeySuffix
+	}
 
 	if filter.Page != nil && filter.PageSize != nil {
 		offset := (*filter.Page - 1) * *filter.PageSize
@@ -125,6 +130,31 @@ func newAPIKeyFilterToParam(filter *api_key.APIKeyFilter) *dao.TAPIKeyParam {
 	return param
 }
 
+func buildAPIKeyListWhere(dbCtx lib.DBContexter, filter *api_key.APIKeyFilter,
+	withPage bool) (map[string]interface{}, bool, error) {
+	var filterCopy api_key.APIKeyFilter
+	extra := &dao.TAPIKeyListExtraCond{}
+	if filter != nil {
+		filterCopy = *filter
+		extra.IDLike = filter.IDLike
+		extra.DescriptionLike = filter.DescriptionLike
+		extra.QuotaPlanUnlimited = filter.QuotaPlanUnlimited
+		extra.RateLimitPolicyEnabled = filter.RateLimitPolicyEnabled
+		extra.EntityNameLike = filter.EntityNameLike
+		extra.Page = filter.Page
+		extra.PageSize = filter.PageSize
+		if filter.SortBy != nil {
+			extra.SortBy = *filter.SortBy
+		}
+		if filter.SortOrder != nil {
+			extra.SortOrder = *filter.SortOrder
+		}
+	}
+	filterCopy.Page = nil
+	filterCopy.PageSize = nil
+	return dao.TAPIKeyBuildListWhere(dbCtx, newAPIKeyFilterToParam(&filterCopy), extra, withPage)
+}
+
 func (rpps *APIKeyStorager) FetchAPIKeyList(ctx context.Context,
 	filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
 	dbCtx, err := rpps.dbCtxFactory(ctx)
@@ -132,7 +162,15 @@ func (rpps *APIKeyStorager) FetchAPIKeyList(ctx context.Context,
 		return nil, err
 	}
 
-	list, err := dao.TAPIKeyList(dbCtx, newAPIKeyFilterToParam(filter))
+	whereMap, matchNone, err := buildAPIKeyListWhere(dbCtx, filter, true)
+	if err != nil {
+		return nil, err
+	}
+	if matchNone {
+		return []*api_key.APIKeyParam{}, nil
+	}
+
+	list, err := dao.TAPIKeyListByMap(dbCtx, whereMap)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +185,24 @@ func (rpps *APIKeyStorager) FetchAPIKeyList(ctx context.Context,
 	}
 
 	return rst, nil
+}
+
+func (rpps *APIKeyStorager) CountAPIKeyList(ctx context.Context,
+	filter *api_key.APIKeyFilter) (int64, error) {
+	dbCtx, err := rpps.dbCtxFactory(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	whereMap, matchNone, err := buildAPIKeyListWhere(dbCtx, filter, false)
+	if err != nil {
+		return 0, err
+	}
+	if matchNone {
+		return 0, nil
+	}
+
+	return dao.TAPIKeyCountByMap(dbCtx, whereMap)
 }
 
 func apiKeyParamToData(one *dao.TAPIKey) (*api_key.APIKeyParam, error) {

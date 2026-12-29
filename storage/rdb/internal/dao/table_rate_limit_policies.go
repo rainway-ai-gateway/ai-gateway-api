@@ -64,6 +64,7 @@ func TRateLimitPolicyList(dbCtx lib.DBContexter, where *TRateLimitPolicyParam) (
 
 type TRateLimitPolicyParam struct {
 	ID             *int64     `db:"id"`
+	IDs            []int64    `db:"id,in"`
 	Enabled        *bool      `db:"enabled"`
 	MaxConcurrency *int       `db:"max_concurrency"`
 	TpmConfigs     *string    `db:"tpm_configs"`
@@ -103,4 +104,23 @@ func TRateLimitPolicyUpdate(dbCtx lib.DBContexter, val, where *TRateLimitPolicyP
 // TRateLimitPolicyDelete Delete One/Multiple
 func TRateLimitPolicyDelete(dbCtx lib.DBContexter, where *TRateLimitPolicyParam) (int64, error) {
 	return internal.Delete(dbCtx, tRateLimitPolicyTableName, where)
+}
+
+// TRateLimitPolicyIDsByEnabled returns only primary key IDs of rate limit policies matching enabled.
+func TRateLimitPolicyIDsByEnabled(dbCtx lib.DBContexter, enabled bool) ([]int64, error) {
+	var rows []*TRateLimitPolicy
+	if err := internal.QueryListMap(dbCtx, tRateLimitPolicyTableName,
+		map[string]interface{}{"enabled": enabled}, []string{"id"}, &rows); err != nil {
+		if xerror.Cause(err) == internal.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		if r != nil {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids, nil
 }

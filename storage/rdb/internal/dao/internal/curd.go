@@ -36,13 +36,22 @@ func QueryList(dbCtx lib.DBContexter, table string, where interface{}, rst inter
 	return queryList(dbCtx, table, where, rst, false)
 }
 
+// QueryListMap queries rows with a pre-built gendry where map and optional column projection.
+// Unlike QueryList, whereMap is NOT passed through Struct2Where (which only accepts structs).
+func QueryListMap(dbCtx lib.DBContexter, table string, whereMap map[string]interface{}, fields []string, rst interface{}) error {
+	return execQueryList(dbCtx, table, whereMap, fields, rst)
+}
+
 func queryList(dbCtx lib.DBContexter, table string, where interface{}, rst interface{}, queryOne bool) error {
 	tmp := Struct2Where(where)
 	if tmp != nil && queryOne {
 		tmp["_limit"] = []uint{0, 1}
 	}
+	return execQueryList(dbCtx, table, tmp, nil, rst)
+}
 
-	build := NewSelectBuilder(table, tmp, nil)
+func execQueryList(dbCtx lib.DBContexter, table string, whereMap map[string]interface{}, fields []string, rst interface{}) error {
+	build := NewSelectBuilder(table, whereMap, fields)
 	sql, args, err := build.Compile()
 	if err != nil {
 		return xerror.WrapDaoError(err)

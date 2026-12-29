@@ -16,7 +16,7 @@ package openapi
 
 import "github.com/rainway-ai-gateway/ai-gateway-api/integration/testutil"
 
-// EntitySchema Entity 数据模型 schema（不含 balance）
+// EntitySchema Entity 数据模型 schema（quota_plan 含 balance）
 // parent_id 对根节点为 null，因此设为可选。
 var EntitySchema = &testutil.ObjectSchema{
 	Required: []string{
@@ -34,7 +34,7 @@ var EntitySchema = &testutil.ObjectSchema{
 		"parent_id":         {Type: testutil.TypeString},
 		"allow_models":      {Type: testutil.TypeArray},
 		"block_models":      {Type: testutil.TypeArray},
-		"quota_plan":        {Type: testutil.TypeObject, Nested: QuotaPlanWithoutBalanceSchema},
+		"quota_plan":        {Type: testutil.TypeObject, Nested: QuotaPlanWithBalanceSchema},
 		"rate_limit_policy": {Type: testutil.TypeObject, Nested: RateLimitPolicySchema},
 		"route_rules":       {Type: testutil.TypeObject, Nested: RouteRulesSchema},
 		"create_time":       {Type: testutil.TypeInt},
@@ -42,5 +42,5 @@ var EntitySchema = &testutil.ObjectSchema{
 	},
 }
 
-// EntityListItemSchema Entity 列表元素 schema（不含 balance）
+// EntityListItemSchema Entity 列表元素 schema（quota_plan 含 balance）
 var EntityListItemSchema = EntitySchema

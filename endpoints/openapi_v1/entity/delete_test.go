@@ -44,6 +44,7 @@ type fakeDeleteEntityStorager struct {
 	entity      *modelentity.EntityParam
 	children    []*modelentity.EntityParam
 	deleteCalls int
+	listCalls   int
 }
 
 func (f *fakeDeleteEntityStorager) CreateEntity(ctx context.Context, param *modelentity.EntityParam) (int64, error) {
@@ -55,6 +56,7 @@ func (f *fakeDeleteEntityStorager) FetchEntity(ctx context.Context, filter *mode
 }
 
 func (f *fakeDeleteEntityStorager) FetchEntityList(ctx context.Context, filter *modelentity.EntityFilter) ([]*modelentity.EntityParam, error) {
+	f.listCalls++
 	if filter.ParentID != nil {
 		return f.children, nil
 	}
@@ -62,6 +64,16 @@ func (f *fakeDeleteEntityStorager) FetchEntityList(ctx context.Context, filter *
 		return nil, nil
 	}
 	return []*modelentity.EntityParam{f.entity}, nil
+}
+
+func (f *fakeDeleteEntityStorager) CountEntityList(ctx context.Context, filter *modelentity.EntityFilter) (int64, error) {
+	if filter.ParentID != nil {
+		return int64(len(f.children)), nil
+	}
+	if f.entity == nil {
+		return 0, nil
+	}
+	return 1, nil
 }
 
 func (f *fakeDeleteEntityStorager) UpdateEntity(ctx context.Context, filter *modelentity.EntityFilter, param *modelentity.EntityParam) (int64, error) {
@@ -81,6 +93,23 @@ type fakeDeleteAPIKeyStorager struct {
 
 func (f *fakeDeleteAPIKeyStorager) FetchAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
 	return f.keys, nil
+}
+
+func (f *fakeDeleteAPIKeyStorager) CountAPIKeyList(ctx context.Context, filter *api_key.APIKeyFilter) (int64, error) {
+	var count int64
+	for _, k := range f.keys {
+		if k == nil {
+			continue
+		}
+		if filter != nil && filter.EntityID != nil {
+			if k.EntityID != nil && *k.EntityID == *filter.EntityID {
+				count++
+			}
+			continue
+		}
+		count++
+	}
+	return count, nil
 }
 
 func (f *fakeDeleteAPIKeyStorager) CreateAPIKey(ctx context.Context, param *api_key.APIKeyParam) (int64, error) {

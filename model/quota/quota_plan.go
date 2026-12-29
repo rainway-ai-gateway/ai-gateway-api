@@ -36,6 +36,7 @@ type QuotaPlanParam struct {
 // QuotaPlanFilter 定义配额计划过滤条件
 type QuotaPlanFilter struct {
 	ID          *int64
+	IDs         []int64
 	Unlimited   *bool
 	ResetPeriod []string
 }
@@ -93,6 +94,27 @@ func (a *quotaPlanStoragerAdapter) FetchQuotaPlan(ctx context.Context, id int64)
 	if result == nil {
 		return nil, nil
 	}
+	return toSharedQuotaPlanParam(result), nil
+}
+
+func (a *quotaPlanStoragerAdapter) FetchQuotaPlansByIDs(ctx context.Context, ids []int64) (map[int64]*shared.QuotaPlanParam, error) {
+	rst := make(map[int64]*shared.QuotaPlanParam, len(ids))
+	if len(ids) == 0 || a.storager == nil {
+		return rst, nil
+	}
+	list, err := a.storager.FetchQuotaPlanList(ctx, &QuotaPlanFilter{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range list {
+		if item != nil && item.ID != nil {
+			rst[*item.ID] = toSharedQuotaPlanParam(item)
+		}
+	}
+	return rst, nil
+}
+
+func toSharedQuotaPlanParam(result *QuotaPlanParam) *shared.QuotaPlanParam {
 	return &shared.QuotaPlanParam{
 		Unlimited:             result.Unlimited,
 		PassWhenNoEnoughQuota: result.PassWhenNoEnoughQuota,
@@ -100,7 +122,7 @@ func (a *quotaPlanStoragerAdapter) FetchQuotaPlan(ctx context.Context, id int64)
 		Unit:                  result.Unit,
 		ResetPeriod:           result.ResetPeriod,
 		LastResetAt:           result.LastResetAt,
-	}, nil
+	}
 }
 
 func NewQuotaPlanStoragerAdapter(storager QuotaPlanStorager) shared.QuotaPlanStorager {

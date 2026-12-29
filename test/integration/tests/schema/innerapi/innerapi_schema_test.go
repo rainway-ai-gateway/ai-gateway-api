@@ -691,9 +691,7 @@ func testAIRouteSchema(t *testing.T) {
 	resp, err := testutil.GetClient().Get("/inner-api/v1/configs/ai-route")
 	require.NoError(t, err)
 	testutil.AssertSuccess(t, resp)
-	if resp.Data != nil && string(resp.Data) != "null" {
-		testutil.AssertSchema(t, resp, AIRouteSchema)
-	}
+	testutil.AssertSchema(t, resp, AIRouteSchema)
 
 	t.Cleanup(func() {
 		testutil.DeleteAPIKey(apiKeyID)

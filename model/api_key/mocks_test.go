@@ -33,6 +33,7 @@ var _ itxn.TxnStorager = (*fakeTxn)(nil)
 
 type fakeAPIKeyStorager struct {
 	fetchAPIKeyListFn      func(ctx context.Context, filter *APIKeyFilter) ([]*APIKeyParam, error)
+	countAPIKeyListFn      func(ctx context.Context, filter *APIKeyFilter) (int64, error)
 	createAPIKeyFn         func(ctx context.Context, param *APIKeyParam) (int64, error)
 	updateAPIKeyFn         func(ctx context.Context, filter *APIKeyFilter, param *APIKeyParam) (int64, error)
 	deleteAPIKeyFn         func(ctx context.Context, filter *APIKeyFilter) error
@@ -46,6 +47,13 @@ func (f *fakeAPIKeyStorager) FetchAPIKeyList(ctx context.Context, filter *APIKey
 		return f.fetchAPIKeyListFn(ctx, filter)
 	}
 	return nil, nil
+}
+
+func (f *fakeAPIKeyStorager) CountAPIKeyList(ctx context.Context, filter *APIKeyFilter) (int64, error) {
+	if f.countAPIKeyListFn != nil {
+		return f.countAPIKeyListFn(ctx, filter)
+	}
+	return 0, nil
 }
 
 func (f *fakeAPIKeyStorager) CreateAPIKey(ctx context.Context, param *APIKeyParam) (int64, error) {

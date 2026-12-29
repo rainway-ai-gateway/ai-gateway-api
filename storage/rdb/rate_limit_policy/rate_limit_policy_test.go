@@ -83,3 +83,10 @@ func TestRateLimitPolicyParamToData_BatchLimits(t *testing.T) {
 		assert.Nil(t, param.BatchLimits)
 	})
 }
+
+func TestRateLimitPolicyFilterToParam_IDs(t *testing.T) {
+	param := rateLimitPolicyFilterToParam(&rate_limit_policy.RateLimitPolicyFilter{IDs: []int64{4, 5}})
+	require.NotNil(t, param)
+	assert.Equal(t, []int64{4, 5}, param.IDs)
+	assert.Nil(t, param.ID)
+}

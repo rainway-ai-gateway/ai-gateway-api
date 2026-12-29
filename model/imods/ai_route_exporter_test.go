@@ -187,28 +187,32 @@ func TestAIRouteExporter_AIRouteGenerator(t *testing.T) {
 			}
 			return nil, nil
 		},
-		fetchByIDFn: func(ctx context.Context, id int64) (*shared.RouteRulesParam, error) {
+		allFn: func(ctx context.Context) ([]*shared.RouteRulesParam, error) {
 			enabled := true
 			name := "rule-1"
 			cluster := "cluster-1"
 			model := "gpt-4"
 			weight := 100
-			return &shared.RouteRulesParam{
-				Enabled: &enabled,
-				Rules: []*shared.AiRouteRuleParam{
-					{
-						Name: &name,
-						Cond: lib.PString("default_t()"),
-						Targets: []*shared.AiRouteTargetParam{
-							{
-								ClusterName: &cluster,
-								Model:       &model,
-								Weight:      &weight,
+			newParam := func(id int64) *shared.RouteRulesParam {
+				return &shared.RouteRulesParam{
+					ID:      &id,
+					Enabled: &enabled,
+					Rules: []*shared.AiRouteRuleParam{
+						{
+							Name: &name,
+							Cond: lib.PString("default_t()"),
+							Targets: []*shared.AiRouteTargetParam{
+								{
+									ClusterName: &cluster,
+									Model:       &model,
+									Weight:      &weight,
+								},
 							},
 						},
 					},
-				},
-			}, nil
+				}
+			}
+			return []*shared.RouteRulesParam{newParam(routeRulesID), newParam(entityRouteRulesID)}, nil
 		},
 	}
 
@@ -412,4 +416,230 @@ func TestAIRouteExporter_AIRouteGenerator_TargetAffinity(t *testing.T) {
 		assert.Equal(t, 300, conf.TargetAffinity.BindingTTLSeconds)
 		assert.False(t, conf.TargetAffinity.FailoverReselect)
 	})
+}
+
+func TestAIRouteExporter_AIRouteGenerator_BatchPreloadDeduplicatesLookups(t *testing.T) {
+	setupState()
+	ctx := context.Background()
+
+	keyRuleID, otherRuleID := int64(11), int64(12)
+	parentRuleID, childRuleID := int64(21), int64(22)
+	parentEntityID, childEntityID := "e-parent", "e-child"
+
+	apiKeyStore := &fakeAPIKeyStorager{
+		fetchListFn: func(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
+			return []*api_key.APIKeyParam{
+				{Key: lib.PString("ak-1"), EntityID: &childEntityID, RouteRulesID: &keyRuleID},
+				{Key: lib.PString("ak-2"), EntityID: &childEntityID, RouteRulesID: &keyRuleID},
+				{Key: nil, EntityID: &childEntityID, RouteRulesID: &otherRuleID},
+			}, nil
+		},
+	}
+	entityStore := &fakeEntityStorager{
+		listFn: func(ctx context.Context, filter *entity.EntityFilter) ([]*entity.EntityParam, error) {
+			return []*entity.EntityParam{
+				{EntityID: &childEntityID, Name: lib.PString("child-team"), ParentID: &parentEntityID, RouteRulesID: &childRuleID},
+				{EntityID: &parentEntityID, Name: lib.PString("parent-team"), RouteRulesID: &parentRuleID},
+			}, nil
+		},
+	}
+
+	newRuleParam := func(id int64, name, model string) *shared.RouteRulesParam {
+		return &shared.RouteRulesParam{
+			ID:      &id,
+			Enabled: lib.PBool(true),
+			Rules: []*shared.AiRouteRuleParam{{
+				Name:    &name,
+				Cond:    lib.PString("default_t()"),
+				Targets: []*shared.AiRouteTargetParam{{ClusterName: lib.PString("c-" + model), Model: &model, Weight: lib.PInt(100)}},
+			}},
+		}
+	}
+	routeRulesStore := &fakeRouteRulesStorager{
+		fetchFn: func(ctx context.Context, ruleType string, owner *string) (*shared.RouteRulesParam, error) {
+			return &shared.RouteRulesParam{Enabled: lib.PBool(true), Rules: []*shared.AiRouteRuleParam{}}, nil
+		},
+		allFn: func(ctx context.Context) ([]*shared.RouteRulesParam, error) {
+			return []*shared.RouteRulesParam{
+				newRuleParam(keyRuleID, "key-rule", "m-key"),
+				newRuleParam(otherRuleID, "unused-key-rule", "m-unused"),
+				newRuleParam(parentRuleID, "parent-rule", "m-parent"),
+				newRuleParam(childRuleID, "child-rule", "m-child"),
+			}, nil
+		},
+		fetchByIDFn: func(ctx context.Context, id int64) (*shared.RouteRulesParam, error) {
+			t.Errorf("unexpected FetchRouteRulesByID(%d)", id)
+			return nil, errors.New("unexpected single fetch")
+		},
+	}
+
+	e := NewAIRouteExporter(
+		apiKeyStore,
+		entityStore,
+		routeRulesStore,
+		newTestTargetAffinityManager(),
+		iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
+	)
+	data, err := e.AIRouteGenerator(ctx)
+	require.NoError(t, err)
+	conf := data.DataWithoutVersion.(*AiRouteDataExport)
+
+	assert.Empty(t, routeRulesStore.fetchedByID)
+	assert.Equal(t, 1, routeRulesStore.fetchedAll)
+	require.Len(t, routeRulesStore.fetched, 1)
+	assert.Equal(t, shared.RouteRulesTypeGlobal, routeRulesStore.fetched[0].ruleType)
+
+	require.Len(t, conf.RouteRules, 5)
+	for _, key := range []string{"apikey_ak-1", "apikey_ak-2", "entity_child-team", "entity_parent-team", "global_default"} {
+		assert.Contains(t, conf.RouteRules, key)
+	}
+	require.Len(t, conf.RouteRules["apikey_ak-1"].Rules, 1)
+	assert.Equal(t, "key-rule", conf.RouteRules["apikey_ak-1"].Rules[0].Name)
+	assert.Equal(t, "m-key", conf.RouteRules["apikey_ak-1"].Rules[0].Targets[0].Model)
+	require.Len(t, conf.RouteRules["entity_child-team"].Rules, 1)
+	assert.Equal(t, "child-rule", conf.RouteRules["entity_child-team"].Rules[0].Name)
+	require.Len(t, conf.RouteRules["entity_parent-team"].Rules, 1)
+	assert.Equal(t, "parent-rule", conf.RouteRules["entity_parent-team"].Rules[0].Name)
+
+	require.Len(t, conf.ApikeyRouteTableBindings, 2)
+	wantBinding := []string{"apikey_ak-1", "entity_child-team", "entity_parent-team", "global_default"}
+	assert.Equal(t, wantBinding, conf.ApikeyRouteTableBindings["ak-1"])
+	assert.Equal(t, []string{"apikey_ak-2", "entity_child-team", "entity_parent-team", "global_default"}, conf.ApikeyRouteTableBindings["ak-2"])
+}
+
+func TestAIRouteExporter_AIRouteGenerator_MissingAndInvalidRuleRefs(t *testing.T) {
+	setupState()
+	ctx := context.Background()
+
+	danglingKeyID, danglingEntityID := int64(888), int64(999)
+	parentRuleID, validEntityRuleID, disabledRuleID, nilEnabledRuleID := int64(31), int64(32), int64(33), int64(34)
+	e1, e2, e4, e5 := "e1", "e2", "e4", "e5"
+
+	apiKeyStore := &fakeAPIKeyStorager{
+		fetchListFn: func(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
+			return []*api_key.APIKeyParam{
+				{Key: lib.PString("ak-dangling"), RouteRulesID: &danglingKeyID, EntityID: &e1},
+				{Key: lib.PString("ak-valid-key-rule"), RouteRulesID: &validEntityRuleID, EntityID: &e4},
+				{Key: lib.PString("ak-disabled"), RouteRulesID: &disabledRuleID, EntityID: &e5},
+			}, nil
+		},
+	}
+	entityStore := &fakeEntityStorager{
+		listFn: func(ctx context.Context, filter *entity.EntityFilter) ([]*entity.EntityParam, error) {
+			return []*entity.EntityParam{
+				{EntityID: &e1, Name: lib.PString("team-dangling"), ParentID: &e2, RouteRulesID: &danglingEntityID},
+				{EntityID: &e2, Name: lib.PString("parent-valid"), RouteRulesID: &parentRuleID},
+				{EntityID: &e4, Name: nil, RouteRulesID: &validEntityRuleID},
+				{EntityID: &e5, Name: lib.PString("team-nil-enabled"), RouteRulesID: &nilEnabledRuleID},
+			}, nil
+		},
+	}
+
+	routeRulesStore := &fakeRouteRulesStorager{
+		fetchFn: func(ctx context.Context, ruleType string, owner *string) (*shared.RouteRulesParam, error) {
+			return nil, nil
+		},
+		allFn: func(ctx context.Context) ([]*shared.RouteRulesParam, error) {
+			return []*shared.RouteRulesParam{
+				nil,
+				{ID: nil, Enabled: lib.PBool(true), Rules: []*shared.AiRouteRuleParam{{Name: lib.PString("nil-id-rule")}}},
+				{ID: &parentRuleID, Enabled: lib.PBool(true), Rules: []*shared.AiRouteRuleParam{{Name: lib.PString("parent-rule")}}},
+				{ID: &validEntityRuleID, Enabled: lib.PBool(true), Rules: []*shared.AiRouteRuleParam{{Name: lib.PString("shared-rule-32")}}},
+				{ID: &disabledRuleID, Enabled: lib.PBool(false), Rules: []*shared.AiRouteRuleParam{{Name: lib.PString("disabled-rule")}}},
+				{ID: &nilEnabledRuleID, Enabled: nil, Rules: []*shared.AiRouteRuleParam{{Name: lib.PString("nil-enabled-rule")}}},
+			}, nil
+		},
+	}
+
+	e := NewAIRouteExporter(
+		apiKeyStore,
+		entityStore,
+		routeRulesStore,
+		newTestTargetAffinityManager(),
+		iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
+	)
+	data, err := e.AIRouteGenerator(ctx)
+	require.NoError(t, err)
+	conf := data.DataWithoutVersion.(*AiRouteDataExport)
+
+	assert.Empty(t, routeRulesStore.fetchedByID)
+	assert.Equal(t, 1, routeRulesStore.fetchedAll)
+
+	require.Len(t, conf.RouteRules, 2)
+	assert.Contains(t, conf.RouteRules, "entity_parent-valid")
+	require.Contains(t, conf.RouteRules, "apikey_ak-valid-key-rule")
+	require.Len(t, conf.RouteRules["apikey_ak-valid-key-rule"].Rules, 1)
+	assert.Equal(t, "shared-rule-32", conf.RouteRules["apikey_ak-valid-key-rule"].Rules[0].Name)
+
+	require.Len(t, conf.ApikeyRouteTableBindings, 2)
+	assert.Equal(t, []string{"entity_parent-valid"}, conf.ApikeyRouteTableBindings["ak-dangling"])
+	assert.Equal(t, []string{"apikey_ak-valid-key-rule"}, conf.ApikeyRouteTableBindings["ak-valid-key-rule"])
+	assert.NotContains(t, conf.ApikeyRouteTableBindings, "ak-disabled")
+}
+
+func TestAIRouteExporter_AIRouteGenerator_FetchAllRouteRulesError(t *testing.T) {
+	setupState()
+	ctx := context.Background()
+
+	versionStore := &fakeVersionControlStorager{}
+	routeRulesStore := &fakeRouteRulesStorager{
+		allFn: func(ctx context.Context) ([]*shared.RouteRulesParam, error) {
+			return nil, errors.New("route rules batch failed")
+		},
+	}
+	e := NewAIRouteExporter(
+		&fakeAPIKeyStorager{},
+		&fakeEntityStorager{},
+		routeRulesStore,
+		newTestTargetAffinityManager(),
+		iversion_control.NewVersionControllerManager(&fakeTxn{}, versionStore),
+	)
+
+	data, err := e.AIRouteGenerator(ctx)
+	require.Error(t, err)
+	assert.Nil(t, data)
+	assert.Contains(t, err.Error(), "fetch all route rules error")
+	assert.Contains(t, err.Error(), "route rules batch failed")
+
+	conf, err := e.ConfigExport(ctx, "")
+	require.Error(t, err)
+	assert.Nil(t, conf)
+	assert.Contains(t, err.Error(), "fetch all route rules error")
+	assert.Empty(t, versionStore.upserted)
+	assert.Equal(t, 2, routeRulesStore.fetchedAll)
+}
+
+func TestAIRouteExporter_AIRouteGenerator_NoRefsSinglePreload(t *testing.T) {
+	setupState()
+	ctx := context.Background()
+
+	apiKeyStore := &fakeAPIKeyStorager{
+		fetchListFn: func(ctx context.Context, filter *api_key.APIKeyFilter) ([]*api_key.APIKeyParam, error) {
+			return []*api_key.APIKeyParam{{Key: lib.PString("ak-1")}, {Key: lib.PString("ak-2")}}, nil
+		},
+	}
+	routeRulesStore := &fakeRouteRulesStorager{
+		fetchFn: func(ctx context.Context, ruleType string, owner *string) (*shared.RouteRulesParam, error) {
+			return &shared.RouteRulesParam{Enabled: lib.PBool(false)}, nil
+		},
+		allFn: func(ctx context.Context) ([]*shared.RouteRulesParam, error) {
+			return []*shared.RouteRulesParam{}, nil
+		},
+	}
+	e := NewAIRouteExporter(
+		apiKeyStore,
+		&fakeEntityStorager{},
+		routeRulesStore,
+		newTestTargetAffinityManager(),
+		iversion_control.NewVersionControllerManager(&fakeTxn{}, &fakeVersionControlStorager{}),
+	)
+	data, err := e.AIRouteGenerator(ctx)
+	require.NoError(t, err)
+	conf := data.DataWithoutVersion.(*AiRouteDataExport)
+
+	assert.Empty(t, routeRulesStore.fetchedByID)
+	assert.Equal(t, 1, routeRulesStore.fetchedAll)
+	assert.Empty(t, conf.RouteRules)
+	assert.Empty(t, conf.ApikeyRouteTableBindings)
+	assert.NotNil(t, conf.TargetAffinity)
 }

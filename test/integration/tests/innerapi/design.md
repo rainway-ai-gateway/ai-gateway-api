@@ -41,11 +41,11 @@ v0.10 起，`[Security].EncryptExports=true` 时，本清单的 IN-1（`AIConf.K
 | 导出 API-Key 配置 | 3 |
 | 导出请求体处理配置 | 1 |
 | 导出限流策略配置 | 1 |
-| 导出 AI 路由配置 | 2 |
+| 导出 AI 路由配置 | 12 |
 | 导出 EPP 配置 | 5 |
 | 导出 AI 缓存规则配置 | 6 |
 | K8s 实例池维护 | 4 |
-| **合计** | **33** |
+| **合计** | **44** |
 
 ## 4. 认证方式
 
@@ -1026,17 +1026,30 @@ version=XXX
 | ErrNum | int | 返回码 |
 | Data | object | 配置数据，未变化时为 null |
 | Data.Version | string | 配置版本号 |
-| Data.RouteRules | object | 所有路由表的集合 |
+| Data.TargetAffinity | object | 路由多 target 会话亲和配置（恒导出，空表导出默认值对象） |
+| Data.RouteRules | object | 所有启用路由表的集合（仅 `enabled=true` 导出） |
 | Data.ApikeyRouteTableBindings | object | API-Key 到路由表查找顺序的映射 |
 | ErrMsg | string | 文本消息 |
 | WorkMode | string | 控制台工作模式 |
+
+> 字段合同详见 `design-docs/api-define/InnerAPI接口定义/ai-route.md`；子模块专项设计（含 OpenAPI 入参与 InnerAPI 导出字段大小写对照）见 `ai_route/design.md`。
 
 ### 14.3 测试场景总览
 
 | 编号 | 场景 | 测试类型 | 简要说明 |
 |------|------|---------|---------|
 | IN-9-001 | 导出 ai-route | 正常参数 | 返回 Version/RouteRules/Bindings |
-| IN-9-002 | ai-route 未启用路由表不导出 | 业务规则 | RouteRules 为空 |
+| IN-9-002 | ai-route 未启用路由表不导出 | 业务规则 | 原设计为全局 RouteRules 为空；代码当前 `t.Skip`（避免禁用共享全局配置），由 IN-9-007/010/012 按对象粒度覆盖禁用/缺席断言 |
+| IN-9-003 | TargetAffinity 空表恒导出默认值对象 | 业务规则/默认值 | `TargetAffinity` 非空且 6 个字段取合同默认值 |
+| IN-9-004 | PUT 配置驱动导出版本变化且字段生效 | 版本与映射 | 改 `route-target-affinity` 后 `Version` 变化且字段逐值匹配 |
+| IN-9-005 | 重复保存相同内容版本幂等 | 版本幂等 | 重复 PUT 相同配置后导出版本不变 |
+| IN-9-006 | 被拒绝的配置不泄漏进导出 | 负向防泄漏 | 非法 `binding_ttl_seconds=0` PUT 返回 422，导出版本与 TargetAffinity 不变 |
+| IN-9-007 | 多级 Entity 共享与三级绑定顺序/字段精确映射 | 家族 8 / 字段映射 | 共享 Entity 多 Key 绑定顺序精确、表 `type`/`owner`/规则正文不串号 |
+| IN-9-008 | `version` 参数矩阵与连续未变更轮询 `Data:null` | 参数矩阵/幂等 | 省略/空串/ZeroVersion/任意串返回全量；当前版本返回原始 JSON `null` |
+| IN-9-009 | 局部规则变更的版本单调与未改对象隔离 | 版本单调/隔离性 | 单 Key 规则变更推升版本严格递增，共享 Entity/其他 Key 规则不变 |
+| IN-9-010 | 悬空 `route_rules_id` 静默跳过且不中断层级链 | 悬空引用/核心回归 | DB 构造 Key/Entity 失效规则引用，导出 200 并跳过对应级、向上链继续，恢复后内容复原 |
+| IN-9-011 | PATCH 省略保留、422 回读零变更与导出防泄漏 | 负向与省略语义 | 仅改 `description` 不动规则；`weight=50` PATCH 422，OpenAPI 与 InnerAPI 均零变更 |
+| IN-9-012 | 逐 Key 删除至失去引用后收敛、级联清理与版本幂等 | 生命周期/收敛/幂等 | 剩余 Key 仍引用时 Entity 表保留；失去全部 Key 引用后 Entity 表消失；最后删 Entity 清理 DB 规则行且导出内容/版本不变 |
 
 ### 14.4 测试场景详细设计
 
@@ -1106,6 +1119,208 @@ version=XXX
 | RouteRules | 空对象 | IsEmpty |
 | ApikeyRouteTableBindings | 对象（可能为空） | IsObject |
 | WorkMode | 非空字符串 | NotEmpty |
+
+> 现状说明：`ai_route_test.go` 中该用例因“需禁用所有路由表、影响同库其他对象”而 `t.Skip`。后续按对象粒度的禁用/悬空/删除不导出场景由 IN-9-007、IN-9-010、IN-9-012 覆盖（不需要全局清空）。
+
+---
+
+#### 14.4.3 IN-9-003：TargetAffinity 空表恒导出默认值对象（业务规则）
+
+##### 设计思路与前提数据
+
+验证 `TargetAffinity` 恒导出语义（合同 `ai-route.md` §3.2）：设置表为空时导出默认值对象。前提：本包此前的用例未写入亲和配置（`ai_route_test.go` 内串行执行保证）。
+
+##### 执行步骤与请求参数
+
+`GET /inner-api/v1/configs/ai-route`（不带 `version`）。
+
+##### 预期返回结果
+
+`ErrNum=200`，`Data.Version` 非空，`Data.TargetAffinity` 非 null，且 `Enabled=false`、`SessionKeyType="api_key"`、`SessionKeyHeader=""`、`SessionKeyFallback="none"`、`BindingTTLSeconds=600`、`FailoverReselect=true`。
+
+---
+
+#### 14.4.4 IN-9-004：PUT 配置驱动导出版本变化且字段生效（版本与映射）
+
+##### 设计思路与前提数据
+
+验证亲和单例配置并入 `ai_route` 版本流：任意合法变更产生新版本，导出字段映射与 OpenAPI 值一致。前置：已有 `V1`。
+
+##### 执行步骤与请求参数
+
+`PUT /open-api/v1/route-target-affinity`，body：`{"enabled": true, "session_key": {"type": "header", "header_name": "X-Session-Id", "fallback": "api_key"}, "binding_ttl_seconds": 300, "failover_reselect": false}`；随后 `GET /inner-api/v1/configs/ai-route`。
+
+##### 预期返回结果
+
+导出 `Version != V1`，`TargetAffinity` 各字段与上述 PUT 值一一相等。
+
+---
+
+#### 14.4.5 IN-9-005：重复保存相同内容版本幂等（版本幂等）
+
+##### 设计思路与前提数据
+
+相同内容重复保存不改变导出 MD5 签名，因此版本号不变（前提：IN-9-004 已保存目标配置）。
+
+##### 执行步骤与请求参数
+
+重复发送与 IN-9-004 完全相同的 `PUT /open-api/v1/route-target-affinity` body；随后 GET `/configs/ai-route`。
+
+##### 预期返回结果
+
+导出 `Version` 与保存前读取的版本完全一致（不变更 `config_versions` 最新版本）。
+
+---
+
+#### 14.4.6 IN-9-006：被拒绝的配置不泄漏进导出（负向防泄漏）
+
+##### 设计思路与前提数据
+
+验证 4xx 拒绝后导出零变化（缺陷家族 3/4）。前置：已有合法的 `TargetAffinity` 配置与导出版本。
+
+##### 执行步骤与请求参数
+
+1. 快照当前导出（`Version`、`TargetAffinity`）。
+2. `PUT /open-api/v1/route-target-affinity` 发送 `{"enabled": false, "binding_ttl_seconds": 0}`（越界值）。
+3. 再次 GET `/configs/ai-route`。
+
+##### 预期返回结果
+
+步骤 2 返回 `ErrNum=422`；步骤 3 导出的 `Version` 与步骤 1 相同，`TargetAffinity` 逐字段相同，拒绝配置未泄漏进导出。
+
+---
+
+#### 14.4.7 IN-9-007：多级 Entity 共享与三级绑定顺序/字段精确映射（家族 8）
+
+##### 设计思路
+
+验证 issue #338 批量预加载 map 改造后，多 Key 共享祖先 Entity 规则时导出内容不串号，`RouteRules` 表 key、`type`/`owner`/`Cond`/`targets` 与合同一致，绑定顺序严格为 Key → 直接 Entity → 祖先 Entity → Global。
+
+##### 前提数据准备
+
+创建 level=1/2 的 Entity-Type 各一个及父 Entity `P`、子 Entity `C`（`parent_id=P`）；分别 PATCH `P`、`C` 的 `route_rules`（启用，规则名、model、cluster_name 各不相同，weight=100，cond=`default_t()`，所有 OpenAPI 写请求均断言 `ErrNum=200`）。在 `C` 下创建 `K1`（另设启用 Key 级规则）和 `K2`（不设 Key 级规则）。
+
+##### 执行步骤与请求参数
+
+`GET /inner-api/v1/configs/ai-route`（不带 `version`）。OpenAPI 请求键使用 `cond`/`cluster_name`/`model`/`weight`，断言 InnerAPI 响应键为 `Cond`/`ClusterName`/`Model`/`Weight`。
+
+##### 预期返回结果
+
+- `ErrNum=200`、`Version` 非空、`TargetAffinity` 非 nil；本用例自建对象在 `RouteRules` 中的表 key 集合精确为 `apikey_<K1.key>`、`entity_<cName>`、`entity_<pName>`（若当前 Global 启用则另有 `global_default`）。
+- `apikey_<K1.key>` 的 `type="apikey"`、`owner=K1.key`、规则 `name`/`Cond`/目标 `ClusterName`/`Model`/`Weight` 与本用例设置值一致；`entity_<cName>`、`entity_<pName>` 的 `type="entity"`、`owner` 为各自 name，规则正文分别对应 `C`、`P` 的规则（不同 model/cluster，不串号）。
+- `ApikeyRouteTableBindings[K1.key]` 精确 `assert.Equal` 为 `["apikey_"+K1.key, "entity_"+cName, "entity_"+pName]`（若 `global_default` 存在则末尾追加）；`K2.key` 的绑定精确等于不含 `apikey_` 前缀表的同一 Entity→Global 顺序列表。
+
+---
+
+#### 14.4.8 IN-9-008：`version` 参数矩阵与连续未变更轮询 `Data:null`（家族 8/11/12）
+
+##### 设计思路
+
+依据 `ai-route.md` §2/§5 验证 `version` 无强制格式校验，以及当前版本请求返回 `Data:null` 的幂等性与原始 JSON 文本形态。
+
+##### 前提数据准备
+
+创建至少 1 个带启用 `route_rules` 的 Key，首拉导出取得 `V1` 与完整 `Data` 快照。
+
+##### 执行步骤与请求参数
+
+依次请求 `GET /inner-api/v1/configs/ai-route`：①不带 `version`；②`version=`（空串）；③`version=00010101000000`；④`version=not-a-version`；⑤`version=<V1>`；⑥⑦连续两次 `version=<V1>`。
+
+##### 预期返回结果
+
+①–④ `ErrNum=200`、`Data` 为对象且 `Version=V1`，`RouteRules`/`ApikeyRouteTableBindings`/`TargetAffinity` 与快照 `assert.Equal`；⑤⑥⑦ `ErrNum=200` 且 `strings.TrimSpace(string(resp.Data)) == "null"`（外层信封按生产 `xreq.Result` 为 `ErrNum`/`ErrMsg`/`Data`）。
+
+---
+
+#### 14.4.9 IN-9-009：局部规则变更的版本单调与未改对象隔离（家族 6/8）
+
+##### 设计思路
+
+验证局部规则修改正确推动 MD5 签名与版本流（含同秒连续变更严格递增），且未改动的 Entity/其他 Key 规则不受 map 预加载影响。
+
+##### 前提数据准备
+
+父/子 Entity 均带启用 `route_rules`，其下 `K1`、`K2` 各有启用 Key 级规则；基线导出记为 `B0`。
+
+##### 执行步骤与请求参数
+
+1. PATCH `K1` 的 `route_rules` 将目标 `model` 改为 `modelv2`（断言 200），GET 导取得 `B1`。
+2. 分别带 `version=<B0.Version>`、`version=<B1.Version>` GET 导出。
+3. 紧接着再次 PATCH `K1` 将 `model` 改为 `modelv3`（断言 200），立即 GET 导取得 `B4`。
+
+##### 预期返回结果
+
+`B1.Version > B0.Version`，K1 表 `Model` 变为 `modelv2`；K2 的表与绑定、`entity_<cName>`/`entity_<pName>` 表、`TargetAffinity` 与 `B0` 相等。步骤 2 中带旧版本参数返回 `Version=B1.Version` 的全量内容（含 `modelv2`），带 `B1.Version` 返回 `Data` 原文 `null`。`B4.Version > B1.Version` 且含 `modelv3`（即使同秒也单调抬升）。
+
+---
+
+#### 14.4.10 IN-9-010：悬空 `route_rules_id` 静默跳过且不中断层级链（家族 5/8/12，核心回归）
+
+##### 设计思路
+
+用真实 DB 写入模拟 `route_rules` 记录被删而 `api_keys.route_rules_id`/`entities.route_rules_id` 残留（OpenAPI 不支持直接传外部规则 ID），验证 map 未命中语义与旧 `FetchRouteRulesByID` 返回 `(nil, nil)` 一致：静默跳过该级、不返回 500、后续 Entity 祖先链不中断。断言依据合同“仅导出存在且启用的路由表”与既有层级语义。
+
+##### 前提数据准备
+
+父 Entity `P`（启用规则）、子 Entity `E`（挂 P 下，启用规则）及 `E` 下两个各带启用 Key 规则的 Key `K_a`、`K_b`。通过 `testutil.OpenDB(t, sm)` 读取 `K_a` 与 `E` 的原 `route_rules_id`（`api_keys` 条件 `id = ?`，`entities` 条件 `entity_id = ?`），并查询 `SELECT COALESCE(MAX(id), 0) + 1000000 FROM route_rules` 得到不存在的 ID 记为 `missingID`。
+
+##### 执行步骤与请求参数
+
+1. SQL 仅将 `api_keys` 中 `K_a` 的 `route_rules_id` 改为 `missingID`，GET `/configs/ai-route`（不带 `version`）。
+2. 再用 SQL 将 `entities` 中 `E` 的 `route_rules_id` 改为 `missingID+1`，再次 GET `/configs/ai-route`。
+3. 用 SQL 将两者恢复原 `route_rules_id`，第三次 GET `/configs/ai-route`。
+
+##### 预期返回结果
+
+- 步骤 1：`ErrNum=200`；`RouteRules` 无 `apikey_<K_a.key>`，但有 `entity_<E.name>`、`entity_<P.name>`；`K_a` 的绑定精确为 `["entity_"+E.name, "entity_"+P.name]`（若 Global 启用含 `global_default`）；`K_b` 不受影响。
+- 步骤 2：`ErrNum=200`；同时无 `apikey_<K_a.key>` 和 `entity_<E.name>`，仍含 `entity_<P.name>`；`K_a` 绑定精确为 `["entity_"+P.name]`（含 Global 尾缀时同样追加），证明跳过当前 Entity 后继续向父级回溯。
+- 步骤 3：`RouteRules` 和 `ApikeyRouteTableBindings` 恢复到与修改前基线深度相等；`Version` 非空（不要求等于旧版本号，版本按最新签名与单调规则推进）。`t.Cleanup` 兜底先恢复原 ID 再走 OpenAPI 删除 Key/Entity/EntityType。
+
+---
+
+#### 14.4.11 IN-9-011：PATCH 省略保留、422 回读零变更与导出防泄漏（家族 1/3/4/8）
+
+##### 设计思路
+
+锁定 PATCH 省略 `route_rules` 时不重置规则（家族 1），以及非法 PATCH 返回 4xx 后 OpenAPI 回读与 InnerAPI 导出双零变更（家族 3/4），与导出批量读取改造互不干扰。
+
+##### 前提数据准备
+
+创建带启用 `route_rules`（非默认规则名/model，weight=100）的 Key `K`。GET `/open-api/v1/api-keys/<K.id>` 保存 `route_rules` 原始 JSON，并快照 InnerAPI 导出 `before`（`Version` 和解析后的内容）。
+
+##### 执行步骤与请求参数
+
+1. PATCH `/open-api/v1/api-keys/<K.id>`，body 仅 `{"description": "<新的唯一描述>"}`（省略 `route_rules`）；随后 GET Key 详情与 InnerAPI 导出。
+2. PATCH 同一路径，body 为完整 `route_rules`，但将 `rules[0].targets[0].weight` 改为 `50`（其余为合法原值）；随后 GET Key 详情与 InnerAPI 导出。
+
+##### 预期返回结果
+
+- 步骤 1 的 PATCH 返回 `ErrNum=200`，详情 `description` 为新值而 `route_rules` 与原 JSON `require.JSONEq`；InnerAPI 导出 `Version` 与 `before.Version` 相等、`RouteRules`/`ApikeyRouteTableBindings` 不变。
+- 步骤 2 的 PATCH 返回 `ErrNum=422`（非 500），`ErrMsg` 含 `weight`（可归因到权重和校验）；随后 Key 详情 `route_rules` 与修改前 `JSONEq`，InnerAPI 导出 `Version` 不变且 `Data` 内容逐字段等于 `before`（非法规则零泄漏）。
+
+---
+
+#### 14.4.12 IN-9-012：逐 Key 删除至失去引用后收敛、级联清理与版本幂等（家族 5/8）
+
+##### 设计思路
+
+`AIRouteGenerator` 按存活 Key 回溯 Entity 链组装导出（见 `路由规则管理.md` §7.3）：Entity 表只有在仍被某个存活 Key 引用时才出现在 `RouteRules` 中。本用例用挂在同一 Entity `E` 下的两个 Key 验证：删 K1 时 E 的表保留（仍被 K2 引用）且只级联删除 K1 的规则行；再删 K2 使 E 失去全部 Key 引用时 E 的表从导出消失，但 E 自己的规则行仍在库中直到删除 E；最后删 E 时级联清理 E 的规则行，而导出有效内容已在上一步移除，MD5 签名不变因此版本保持幂等不变。
+
+##### 前提数据准备
+
+创建带启用规则的 Entity `E`（name `eName`）及挂在 `E` 下、各带启用规则的 `K1`、`K2`；基线导出含 `apikey_<K1.key>`、`apikey_<K2.key>` 与 `entity_<eName>`，用 OpenDB 读出三者原 `route_rules_id`。
+
+##### 执行步骤与请求参数
+
+1. `DELETE /open-api/v1/api-keys/<K1.id>`（断言 200）后 GET `/configs/ai-route` 得 `B1`，并查三行 `route_rules` 的 `COUNT(*)`。
+2. `DELETE /open-api/v1/api-keys/<K2.id>` 后再次 GET 得 `B2` 并查 `route_rules` 行数。
+3. `DELETE /open-api/v1/entities/<E.id>` 后 GET 得 `B3` 并查 `E` 的 `route_rules` 行 `COUNT(*)`。
+
+##### 预期返回结果
+
+- 步骤 1：`B1` 无 `apikey_<K1.key>` 且绑定 map 无 K1，但含 `apikey_<K2.key>` 和 `entity_<eName>`；K1 的 `route_rules` 行 `COUNT(*)=0`，K2 和 E 的规则行各 `COUNT(*)=1`；`B1.Version > B0.Version`。
+- 步骤 2：`B2` 无 `apikey_<K2.key>` 和 `entity_<eName>`（失去最后一个 Key 引用），无 K2 绑定；K2 规则行 `COUNT(*)=0`，E 的规则行仍 `COUNT(*)=1`；`B2.Version > B1.Version`。
+- 步骤 3：E 的 `route_rules` 行 `COUNT(*)=0`（级联清理）；`B3` 不含上述表与绑定，`RouteRules` 和 `ApikeyRouteTableBindings` 与 `B2` 深度相等，且 `B3.Version == B2.Version`（内容未再变化时签名短路复用最新版本号）。
 
 ---
 

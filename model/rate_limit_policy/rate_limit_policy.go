@@ -58,7 +58,8 @@ type RateLimitPolicyParam struct {
 
 // RateLimitPolicyFilter 定义限流策略过滤条件
 type RateLimitPolicyFilter struct {
-	ID *int64
+	ID  *int64
+	IDs []int64
 }
 
 // RateLimitPolicyStorager 定义限流策略存储接口
@@ -166,6 +167,27 @@ func (a *rateLimitPolicyStoragerAdapter) FetchRateLimitPolicy(ctx context.Contex
 	if result == nil {
 		return nil, nil
 	}
+	return toSharedRateLimitPolicyParam(result), nil
+}
+
+func (a *rateLimitPolicyStoragerAdapter) FetchRateLimitPoliciesByIDs(ctx context.Context, ids []int64) (map[int64]*shared.RateLimitPolicyParam, error) {
+	rst := make(map[int64]*shared.RateLimitPolicyParam, len(ids))
+	if len(ids) == 0 || a.storager == nil {
+		return rst, nil
+	}
+	list, err := a.storager.FetchRateLimitPolicyList(ctx, &RateLimitPolicyFilter{IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range list {
+		if item != nil && item.ID != nil {
+			rst[*item.ID] = toSharedRateLimitPolicyParam(item)
+		}
+	}
+	return rst, nil
+}
+
+func toSharedRateLimitPolicyParam(result *RateLimitPolicyParam) *shared.RateLimitPolicyParam {
 	tpmConfigs := make([]shared.TPMConfig, 0, len(result.TpmConfigs))
 	for _, c := range result.TpmConfigs {
 		tpmConfigs = append(tpmConfigs, shared.TPMConfig{
@@ -193,7 +215,7 @@ func (a *rateLimitPolicyStoragerAdapter) FetchRateLimitPolicy(ctx context.Contex
 			MaxConcurrency: result.MaxConcurrency,
 			BatchLimits:    batchLimitsToShared(result.BatchLimits),
 		},
-	}, nil
+	}
 }
 
 func batchLimitsFromShared(src *shared.BatchLimits) *BatchLimits {

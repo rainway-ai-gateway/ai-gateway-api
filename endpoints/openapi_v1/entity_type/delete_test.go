@@ -74,7 +74,7 @@ func (f *fakeDeleteEntityTypeStorager) DeleteEntityType(ctx context.Context, fil
 var _ modelentity.EntityTypeStorager = (*fakeDeleteEntityTypeStorager)(nil)
 
 type fakeDeleteRefEntityStorager struct {
-	entities      []*modelentity.EntityParam
+	entities       []*modelentity.EntityParam
 	fetchListCalls int
 }
 
@@ -92,6 +92,13 @@ func (f *fakeDeleteRefEntityStorager) FetchEntityList(ctx context.Context, filte
 		return f.entities, nil
 	}
 	return nil, nil
+}
+
+func (f *fakeDeleteRefEntityStorager) CountEntityList(ctx context.Context, filter *modelentity.EntityFilter) (int64, error) {
+	if filter.Type != nil {
+		return int64(len(f.entities)), nil
+	}
+	return 0, nil
 }
 
 func (f *fakeDeleteRefEntityStorager) UpdateEntity(ctx context.Context, filter *modelentity.EntityFilter, param *modelentity.EntityParam) (int64, error) {
