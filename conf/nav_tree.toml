@@ -17,7 +17,8 @@ id = "route.admin.list"
 text = "RouteManage"
 allowed_roles = ["admin", "admin_readonly"]
 children = [
-    { id = "AdvanceRouteRule.list", text = "AdvanceRouteRuleManage", allowed_roles = ["admin", "admin_readonly"] }
+    { id = "AdvanceRouteRule.list", text = "AdvanceRouteRuleManage", allowed_roles = ["admin", "admin_readonly"] },
+    { id = "RouteTargetAffinity.list", text = "RouteTargetAffinityManage", allowed_roles = ["admin", "admin_readonly"] }
 ]
 
 [[children]]
